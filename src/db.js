@@ -110,6 +110,32 @@ function initSchema(db) {
 
     CREATE INDEX IF NOT EXISTS idx_embeddings_doc ON embeddings(document_id);
     CREATE INDEX IF NOT EXISTS idx_embeddings_vault ON embeddings(vault_path);
+
+    -- Temporal fact graph (entities + relationship triples with validity windows)
+    CREATE TABLE IF NOT EXISTS entities (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      type TEXT DEFAULT 'unknown',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS facts (
+      id TEXT PRIMARY KEY,
+      subject TEXT NOT NULL,
+      predicate TEXT NOT NULL,
+      object TEXT NOT NULL,
+      valid_from TEXT,
+      valid_to TEXT,
+      source TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (subject) REFERENCES entities(id),
+      FOREIGN KEY (object) REFERENCES entities(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_facts_subject ON facts(subject);
+    CREATE INDEX IF NOT EXISTS idx_facts_object ON facts(object);
+    CREATE INDEX IF NOT EXISTS idx_facts_predicate ON facts(predicate);
+    CREATE INDEX IF NOT EXISTS idx_facts_valid ON facts(valid_from, valid_to);
   `);
 }
 
@@ -163,7 +189,11 @@ const STOP_WORDS = new Set([
   'it', 'its', 'they', 'them', 'their', 'about', 'up',
 ]);
 
-export function searchDocuments(query, limit = 20) {
+export function searchDocuments(query, limit = 20, { tags } = {}) {
+  // Build optional tag filter clause
+  const tagFilter = tags ? 'AND d.tags LIKE ?' : '';
+  const tagParam = tags ? `%${tags}%` : null;
+
   // Strip punctuation, split into terms, remove stop words
   const terms = query
     .replace(/['"]/g, '')
@@ -185,10 +215,12 @@ export function searchDocuments(query, limit = 20) {
       FROM documents_fts f
       JOIN documents d ON d.id = f.rowid
       WHERE documents_fts MATCH ?
+      ${tagFilter}
       ORDER BY rank
       LIMIT ?
     `);
-    return stmt.all(sanitized, limit);
+    const params = tagParam ? [sanitized, tagParam, limit] : [sanitized, limit];
+    return stmt.all(...params);
   }
 
   // Build FTS5 query: AND-first for precision, OR fallback for recall
@@ -204,14 +236,17 @@ export function searchDocuments(query, limit = 20) {
     FROM documents_fts f
     JOIN documents d ON d.id = f.rowid
     WHERE documents_fts MATCH ?
+    ${tagFilter}
     ORDER BY rank
     LIMIT ?
   `);
 
   // Try AND first for precision; fall back to OR if no results
-  let results = stmt.all(andQuery, limit);
+  const params = tagParam ? [andQuery, tagParam, limit] : [andQuery, limit];
+  let results = stmt.all(...params);
   if (results.length === 0 && terms.length > 1) {
-    results = stmt.all(orQuery, limit);
+    const orParams = tagParam ? [orQuery, tagParam, limit] : [orQuery, limit];
+    results = stmt.all(...orParams);
   }
 
   // If OR gives too many low-quality results, re-rank: boost docs matching more terms

@@ -1,16 +1,22 @@
 import { z } from 'zod';
 import { writeFileSync, mkdirSync } from 'fs';
 import { join } from 'path';
+import { homedir } from 'os';
 import { searchDocuments, listDocuments, getDocument, getStats, getDb } from './db.js';
 import { ingestText } from './ingest.js';
 import { indexVault } from './vault/indexer.js';
 import { captureYouTube } from './capture/youtube.js';
 import { captureWeb } from './capture/web.js';
 import { captureSession, captureFix } from './capture/terminal.js';
-import { hybridSearch } from './embeddings/search.js';
+import { hybridSearch, checkDuplicate } from './embeddings/search.js';
+import { addFact, queryFact, invalidateFact, factTimeline, factStats } from './facts.js';
 import { getRecentNotes, generateSynthesisPrompt } from './synthesis/weekly-review.js';
 import { processNewClippings } from './classify/processor.js';
 import { reviewDestructiveAction } from './safety/review.js';
+
+function getVaultPath() {
+  return process.env.OBSIDIAN_VAULT_PATH || join(homedir(), '.claude', 'kb-index');
+}
 
 const ADMIN_ONLY_TOOLS = new Set([
   'kb_classify',
@@ -27,11 +33,12 @@ export function getToolDefinitions() {
       description: 'Search the knowledge base using full-text search. Returns ranked results with highlighted snippets.',
       schema: {
         query: z.string().describe('Full-text search query'),
+        tags: z.string().optional().describe('Filter results by tag (e.g. "eva", "vault", "auth"). Matches entries whose tags contain this value.'),
         limit: z.number().optional().default(20).describe('Maximum number of results to return'),
       },
-      handler: async ({ query, limit }) => {
+      handler: async ({ query, tags, limit }) => {
         try {
-          const results = searchDocuments(query, limit);
+          const results = searchDocuments(query, limit, { tags });
           return { content: [{ type: 'text', text: JSON.stringify(results, null, 2) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
@@ -86,6 +93,13 @@ export function getToolDefinitions() {
       },
       handler: async ({ title, content, tags }) => {
         try {
+          // Check for duplicates before ingesting
+          try {
+            const dup = await checkDuplicate(content, { threshold: 0.85 });
+            if (dup.is_duplicate) {
+              return { content: [{ type: 'text', text: JSON.stringify({ skipped: true, reason: 'duplicate_detected', matches: dup.matches }, null, 2) }] };
+            }
+          } catch { /* embeddings not ready yet — proceed without dedup */ }
           const doc = ingestText(title, content, tags);
           return { content: [{ type: 'text', text: JSON.stringify(doc, null, 2) }] };
         } catch (err) {
@@ -107,8 +121,14 @@ export function getToolDefinitions() {
       },
       handler: async ({ title, content, type, tags, project }) => {
         try {
-          const vaultPath = process.env.OBSIDIAN_VAULT_PATH;
-          if (!vaultPath) return { content: [{ type: 'text', text: 'Error: OBSIDIAN_VAULT_PATH not configured' }], isError: true };
+          // Check for duplicates before writing
+          try {
+            const dup = await checkDuplicate(content, { threshold: 0.85 });
+            if (dup.is_duplicate) {
+              return { content: [{ type: 'text', text: JSON.stringify({ skipped: true, reason: 'duplicate_detected', matches: dup.matches }, null, 2) }] };
+            }
+          } catch { /* embeddings not ready yet — proceed without dedup */ }
+          const vaultPath = getVaultPath();
 
           const folderMap = {
             capture: 'inbox',
@@ -187,8 +207,7 @@ export function getToolDefinitions() {
       },
       handler: async ({ title, url, transcript, channel, tags }) => {
         try {
-          const vaultPath = process.env.OBSIDIAN_VAULT_PATH;
-          if (!vaultPath) return { content: [{ type: 'text', text: 'Error: OBSIDIAN_VAULT_PATH not configured' }], isError: true };
+          const vaultPath = getVaultPath();
           const result = captureYouTube({ title, url, transcript, channel, tags }, vaultPath);
           try { await indexVault(vaultPath); } catch { /* non-fatal */ }
           return { content: [{ type: 'text', text: JSON.stringify(result) }] };
@@ -210,8 +229,13 @@ export function getToolDefinitions() {
       },
       handler: async ({ title, url, content, tags, project }) => {
         try {
-          const vaultPath = process.env.OBSIDIAN_VAULT_PATH;
-          if (!vaultPath) return { content: [{ type: 'text', text: 'Error: OBSIDIAN_VAULT_PATH not configured' }], isError: true };
+          try {
+            const dup = await checkDuplicate(content, { threshold: 0.85 });
+            if (dup.is_duplicate) {
+              return { content: [{ type: 'text', text: JSON.stringify({ skipped: true, reason: 'duplicate_detected', matches: dup.matches }, null, 2) }] };
+            }
+          } catch { /* proceed without dedup */ }
+          const vaultPath = getVaultPath();
           const result = captureWeb({ title, url, content, tags, project }, vaultPath);
           try { await indexVault(vaultPath); } catch { /* non-fatal */ }
           return { content: [{ type: 'text', text: JSON.stringify(result) }] };
@@ -236,8 +260,7 @@ export function getToolDefinitions() {
       },
       handler: async ({ goal, commands_failed, commands_worked, root_causes, fixes, lessons, project, machine }) => {
         try {
-          const vaultPath = process.env.OBSIDIAN_VAULT_PATH;
-          if (!vaultPath) return { content: [{ type: 'text', text: 'Error: OBSIDIAN_VAULT_PATH not configured' }], isError: true };
+          const vaultPath = getVaultPath();
           const result = captureSession({ goal, commands_failed, commands_worked, root_causes, fixes, lessons, project, machine }, vaultPath);
           try { await indexVault(vaultPath); } catch { /* non-fatal */ }
           return { content: [{ type: 'text', text: JSON.stringify(result) }] };
@@ -261,8 +284,7 @@ export function getToolDefinitions() {
       },
       handler: async ({ title, symptom, cause, resolution, commands, project, stack }) => {
         try {
-          const vaultPath = process.env.OBSIDIAN_VAULT_PATH;
-          if (!vaultPath) return { content: [{ type: 'text', text: 'Error: OBSIDIAN_VAULT_PATH not configured' }], isError: true };
+          const vaultPath = getVaultPath();
           const result = captureFix({ title, symptom, cause, resolution, commands, project, stack }, vaultPath);
           try { await indexVault(vaultPath); } catch { /* non-fatal */ }
           return { content: [{ type: 'text', text: JSON.stringify(result) }] };
@@ -299,8 +321,7 @@ export function getToolDefinitions() {
       },
       handler: async ({ note_path }) => {
         try {
-          const vaultPath = process.env.OBSIDIAN_VAULT_PATH;
-          if (!vaultPath) return { content: [{ type: 'text', text: 'Error: OBSIDIAN_VAULT_PATH not configured' }], isError: true };
+          const vaultPath = getVaultPath();
           return { content: [{ type: 'text', text: `To promote this note, read it and use kb_write to create the appropriate output notes (research, idea, workflow, lesson, decision) based on what you extract. Source note: ${note_path}` }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
@@ -316,8 +337,7 @@ export function getToolDefinitions() {
       },
       handler: async ({ days }) => {
         try {
-          const vaultPath = process.env.OBSIDIAN_VAULT_PATH;
-          if (!vaultPath) return { content: [{ type: 'text', text: 'Error: OBSIDIAN_VAULT_PATH not configured' }], isError: true };
+          const vaultPath = getVaultPath();
           const notes = getRecentNotes(vaultPath, days);
           if (notes.length === 0) return { content: [{ type: 'text', text: 'No recent notes to synthesize.' }] };
           const prompt = generateSynthesisPrompt(notes);
@@ -336,8 +356,7 @@ export function getToolDefinitions() {
       },
       handler: async ({ dry_run }) => {
         try {
-          const vaultPath = process.env.OBSIDIAN_VAULT_PATH;
-          if (!vaultPath) return { content: [{ type: 'text', text: 'Error: OBSIDIAN_VAULT_PATH not configured' }], isError: true };
+          const vaultPath = getVaultPath();
           const result = await processNewClippings(vaultPath, { dryRun: dry_run });
           return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
         } catch (err) {
@@ -391,6 +410,136 @@ export function getToolDefinitions() {
 
           const header = `Found ${briefings.length} relevant docs. Use kb_read(id) for full content on any that look useful.`;
           return { content: [{ type: 'text', text: header + '\n\n' + JSON.stringify(briefings, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
+        }
+      },
+    },
+
+    {
+      name: 'kb_check_duplicate',
+      description: 'Check if content already exists in the knowledge base before writing. Returns similar matches above the threshold. Call this before kb_write or kb_ingest to avoid duplicates.',
+      schema: {
+        content: z.string().describe('Content to check for duplicates'),
+        threshold: z.number().optional().default(0.85).describe('Similarity threshold 0-1 (default 0.85)'),
+      },
+      handler: async ({ content, threshold }) => {
+        try {
+          const result = await checkDuplicate(content, { threshold });
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
+        }
+      },
+    },
+
+    {
+      name: 'kb_wakeup',
+      description: 'Get a token-efficient briefing on what the knowledge base contains. Returns entry counts by type and domain, plus the most recent entries. Use this at the start of a session instead of reading the full index.',
+      schema: {},
+      handler: async () => {
+        try {
+          const db = getDb();
+          const stats = getStats();
+
+          const byType = db.prepare(
+            'SELECT note_type, COUNT(*) as count FROM vault_files WHERE note_type IS NOT NULL GROUP BY note_type ORDER BY count DESC'
+          ).all();
+
+          const byDomain = db.prepare(`
+            SELECT tags, COUNT(*) as count FROM documents
+            WHERE tags != '' GROUP BY tags ORDER BY count DESC LIMIT 15
+          `).all();
+
+          const recent = db.prepare(
+            'SELECT title, note_type, tags, project FROM vault_files ORDER BY indexed_at DESC LIMIT 10'
+          ).all();
+
+          const factCount = db.prepare('SELECT COUNT(*) as count FROM facts WHERE valid_to IS NULL').get()?.count || 0;
+
+          const summary = {
+            total_documents: stats.count,
+            current_facts: factCount,
+            by_type: byType,
+            top_domains: byDomain.slice(0, 10),
+            recent_entries: recent,
+            hint: 'Use kb_search(query, tags) for keyword search, kb_search_smart(query) for conceptual queries, kb_context(query) for token-efficient browsing, kb_fact_query(entity) for temporal facts.',
+          };
+          return { content: [{ type: 'text', text: JSON.stringify(summary, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
+        }
+      },
+    },
+
+    {
+      name: 'kb_fact_add',
+      description: 'Add a temporal fact to the knowledge graph. Facts are subject-predicate-object triples with optional time validity. Use for decisions, relationships, and states that change over time. E.g. ("EVA", "uses", "ADK sub-agents", valid_from="2026-03-12").',
+      schema: {
+        subject: z.string().describe('The entity doing/being something'),
+        predicate: z.string().describe('The relationship (e.g. "uses", "depends_on", "decided", "owns")'),
+        object: z.string().describe('The target entity or value'),
+        valid_from: z.string().optional().describe('When this became true (YYYY-MM-DD)'),
+        source: z.string().optional().describe('Where this fact came from (ticket ID, session, PR)'),
+      },
+      handler: async ({ subject, predicate, object, valid_from, source }) => {
+        try {
+          const result = addFact(subject, predicate, object, { validFrom: valid_from, source });
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
+        }
+      },
+    },
+
+    {
+      name: 'kb_fact_query',
+      description: 'Query the knowledge graph for an entity\'s relationships. Returns typed facts with temporal validity. Optionally filter by date to see what was true at a point in time.',
+      schema: {
+        entity: z.string().describe('Entity to query (e.g. "EVA", "vault-service", "browser profiles")'),
+        as_of: z.string().optional().describe('Date filter — only facts valid at this date (YYYY-MM-DD)'),
+        direction: z.enum(['outgoing', 'incoming', 'both']).optional().default('both').describe('outgoing (entity->?), incoming (?->entity), or both'),
+      },
+      handler: async ({ entity, as_of, direction }) => {
+        try {
+          const results = queryFact(entity, { asOf: as_of, direction });
+          return { content: [{ type: 'text', text: JSON.stringify({ entity, as_of, facts: results, count: results.length }, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
+        }
+      },
+    },
+
+    {
+      name: 'kb_fact_invalidate',
+      description: 'Mark a fact as no longer true (set end date). Use when decisions are reversed, architectures change, or states expire. E.g. invalidate("EVA", "uses", "login sub-agent") after removing it.',
+      schema: {
+        subject: z.string().describe('Entity'),
+        predicate: z.string().describe('Relationship'),
+        object: z.string().describe('Target entity'),
+        ended: z.string().optional().describe('When it stopped being true (YYYY-MM-DD, default: today)'),
+      },
+      handler: async ({ subject, predicate, object, ended }) => {
+        try {
+          const result = invalidateFact(subject, predicate, object, { ended });
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
+        }
+      },
+    },
+
+    {
+      name: 'kb_fact_timeline',
+      description: 'Get chronological timeline of facts, optionally for one entity. Shows the story of an entity or the full knowledge graph in order.',
+      schema: {
+        entity: z.string().optional().describe('Entity to get timeline for (omit for full timeline)'),
+      },
+      handler: async ({ entity }) => {
+        try {
+          const results = factTimeline(entity);
+          const stats = factStats();
+          return { content: [{ type: 'text', text: JSON.stringify({ entity: entity || 'all', timeline: results, stats }, null, 2) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
         }

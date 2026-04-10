@@ -62,11 +62,14 @@ export function parseVaultNote(content, vaultPath) {
   const title = fm.title || inferTitleFromContent(body) || vaultPath.split('/').pop().replace(/\.md$/, '');
   const type = fm.type || inferTypeFromPath(vaultPath);
   const tags = normalizeTags(fm.tags);
+  // Merge domain values into tags so they're searchable via tag filters
+  const domains = normalizeTags(fm.domain);
+  const mergedTags = [...new Set([...tags, ...domains])];
 
   return {
     title,
     type,
-    tags,
+    tags: mergedTags,
     project: fm.project || null,
     status: fm.status || 'active',
     source: fm.source || null,

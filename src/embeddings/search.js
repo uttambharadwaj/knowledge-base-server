@@ -46,6 +46,36 @@ export async function semanticSearch(query, { limit = 10, project, type } = {}) 
   return scored.slice(0, limit);
 }
 
+export async function checkDuplicate(content, { threshold = 0.85 } = {}) {
+  const queryEmbedding = await generateEmbedding(content);
+
+  const rows = getDb().prepare(`
+    SELECT e.document_id, e.embedding, d.title, d.tags
+    FROM embeddings e
+    JOIN documents d ON d.id = e.document_id
+  `).all();
+
+  const matches = [];
+  for (const row of rows) {
+    const embedding = bufferToEmbedding(row.embedding);
+    const score = cosineSimilarity(queryEmbedding, embedding);
+    if (score >= threshold) {
+      matches.push({
+        document_id: row.document_id,
+        title: row.title,
+        tags: row.tags,
+        similarity: Math.round(score * 1000) / 1000,
+      });
+    }
+  }
+
+  matches.sort((a, b) => b.similarity - a.similarity);
+  return {
+    is_duplicate: matches.length > 0,
+    matches: matches.slice(0, 5),
+  };
+}
+
 export async function hybridSearch(query, { limit = 10, project, type } = {}) {
   const { searchDocuments } = await import('../db.js');
 

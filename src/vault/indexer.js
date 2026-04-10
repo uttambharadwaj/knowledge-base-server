@@ -22,9 +22,11 @@ export function scanVault(vaultPath) {
       if (IGNORE_DIRS.has(entry.name)) continue;
 
       const fullPath = join(dir, entry.name);
-      if (entry.isDirectory()) {
+      const isDir = entry.isDirectory() || (entry.isSymbolicLink() && statSync(fullPath).isDirectory());
+      const isFile = entry.isFile() || (entry.isSymbolicLink() && statSync(fullPath).isFile());
+      if (isDir) {
         walk(fullPath);
-      } else if (entry.isFile()) {
+      } else if (isFile) {
         if (IGNORE_FILES.has(entry.name)) continue;
         if (entry.name.startsWith('.sync-conflict')) continue;
         if (extname(entry.name).toLowerCase() === '.md') {
