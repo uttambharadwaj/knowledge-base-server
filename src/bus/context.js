@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, realpathSync } from 'fs';
 import { createHash } from 'crypto';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { getBusHome } from './config.js';
 
 function normalizeCwd(cwd) {
@@ -57,16 +57,23 @@ export function writeBusBinding({ agent, cwd, channel, reader }) {
 
 export function readBusBinding({ agent, cwd }) {
   const normalizedAgent = requireText(agent, 'agent');
-  const normalizedCwd = normalizeCwd(requireText(cwd, 'cwd'));
-  const binding = readJson(getBindingPath(normalizedAgent, normalizedCwd));
-  if (!binding) return null;
-  return {
-    agent: normalizedAgent,
-    cwd: normalizedCwd,
-    channel: requireText(binding.channel, 'channel'),
-    reader: requireText(binding.reader, 'reader'),
-    updated_at: binding.updated_at || null,
-  };
+  let current = normalizeCwd(requireText(cwd, 'cwd'));
+  while (current) {
+    const binding = readJson(getBindingPath(normalizedAgent, current));
+    if (binding) {
+      return {
+        agent: normalizedAgent,
+        cwd: current,
+        channel: requireText(binding.channel, 'channel'),
+        reader: requireText(binding.reader, 'reader'),
+        updated_at: binding.updated_at || null,
+      };
+    }
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return null;
 }
 
 export function clearBusBinding({ agent, cwd }) {

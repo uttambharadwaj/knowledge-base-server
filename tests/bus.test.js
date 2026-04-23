@@ -409,6 +409,46 @@ describe('message bus service', () => {
     assert.match(hookJson.hookSpecificOutput.additionalContext, /hello from peer/);
   });
 
+  it('bus-hook-current resolves a binding from a subdirectory via ancestor walk', async () => {
+    const home = makeBusHome();
+    const repoRoot = process.cwd();
+    const subdir = join(repoRoot, 'src', 'bus');
+
+    await execFileAsync('node', [
+      'bin/bus-bind.js',
+      'ws:ancestor-walk',
+      '--reader',
+      'claude:architect',
+      '--agent',
+      'claude',
+    ], {
+      cwd: repoRoot,
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+
+    sendBusMessage({
+      channel: 'ws:ancestor-walk',
+      sender: 'codex:implementer',
+      kind: 'status',
+      message: 'ancestor lookup works',
+    });
+
+    const hook = await execFileAsync('node', [
+      join(repoRoot, 'bin', 'bus-hook-current.js'),
+      '--agent',
+      'claude',
+      '--hook-event',
+      'UserPromptSubmit',
+    ], {
+      cwd: subdir,
+      env: { ...process.env, KB_BUS_HOME: home },
+      input: JSON.stringify({ cwd: subdir }),
+    });
+    const hookJson = JSON.parse(hook.stdout);
+    assert.match(hookJson.hookSpecificOutput.additionalContext, /ws:ancestor-walk/);
+    assert.match(hookJson.hookSpecificOutput.additionalContext, /ancestor lookup works/);
+  });
+
   it('bus-hook-current emits valid empty hook JSON when no binding exists', async () => {
     const home = makeBusHome();
     const hook = await execFileAsync('node', [
