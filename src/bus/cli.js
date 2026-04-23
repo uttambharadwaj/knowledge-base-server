@@ -138,7 +138,7 @@ export async function runBusHookCli(args) {
     preview_chars: Number(preview_chars),
   });
 
-  if (!dryRun && notifications.total_new > 0) {
+  if (!dryRun) {
     advanceBusNotifications({ channel, reader, to_id: notifications.advanced_to });
   }
 

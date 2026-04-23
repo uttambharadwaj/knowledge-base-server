@@ -162,6 +162,60 @@ describe('message bus service', () => {
     assert.deepStrictEqual(notifications.messages.map(msg => msg.sender), ['codex:implementer']);
   });
 
+  it('advances notify_cursor past self-only bursts', async () => {
+    const home = makeBusHome();
+
+    for (let i = 0; i < 5; i += 1) {
+      sendBusMessage({ channel: 'ws:self-only', sender: 'claude:architect', message: `self-${i}` });
+    }
+
+    const first = readBusNotifications({ channel: 'ws:self-only', reader: 'claude:architect' });
+    assert.strictEqual(first.total_new, 0);
+    assert.strictEqual(first.advanced_to, 5);
+
+    await execFileAsync('node', [
+      'bin/bus-hook.js',
+      'ws:self-only',
+      '--reader',
+      'claude:architect',
+      '--format',
+      'json',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+
+    sendBusMessage({ channel: 'ws:self-only', sender: 'codex:implementer', message: 'peer' });
+
+    const second = readBusNotifications({ channel: 'ws:self-only', reader: 'claude:architect' });
+    assert.strictEqual(second.total_new, 1);
+    assert.strictEqual(second.messages[0].preview, 'peer');
+    assert.strictEqual(second.notify_cursor, 5);
+  });
+
+  it('--dry-run leaves notify_cursor unchanged', async () => {
+    const home = makeBusHome();
+
+    sendBusMessage({ channel: 'ws:dry-run', sender: 'codex:implementer', message: 'hello' });
+
+    await execFileAsync('node', [
+      'bin/bus-hook.js',
+      'ws:dry-run',
+      '--reader',
+      'claude:architect',
+      '--dry-run',
+      '--format',
+      'json',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+
+    const after = readBusNotifications({ channel: 'ws:dry-run', reader: 'claude:architect' });
+    assert.strictEqual(after.total_new, 1);
+    assert.strictEqual(after.notify_cursor, 0);
+  });
+
   it('retains only the latest N messages per channel', () => {
     makeBusHome();
     process.env.KB_BUS_RETENTION_MESSAGES = '2';

@@ -230,10 +230,12 @@ function readNotificationRows(channel, reader, since, limit) {
     LIMIT ?
   `).all(channel, reader, since, limit);
   const stats = db.prepare(`
-    SELECT COUNT(*) AS total_new, MAX(id) AS latest_id
+    SELECT
+      SUM(CASE WHEN sender != ? THEN 1 ELSE 0 END) AS total_new,
+      MAX(id) AS latest_id
     FROM bus_messages
-    WHERE channel = ? AND sender != ? AND id > ?
-  `).get(channel, reader, since);
+    WHERE channel = ? AND id > ?
+  `).get(reader, channel, since);
   return {
     rows,
     total_new: Number(stats?.total_new ?? 0),
@@ -275,7 +277,7 @@ export function readBusNotifications({ channel, reader, limit = 5, preview_chars
     total_new,
     latest_id,
     returned_count: rows.length,
-    advanced_to: total_new > 0 ? latest_id : startCursor,
+    advanced_to: Math.max(latest_id, startCursor),
     messages: rows.map(row => ({
       id: row.id,
       sender: row.sender,
