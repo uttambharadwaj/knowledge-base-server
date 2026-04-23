@@ -3,11 +3,9 @@ import { clearBusBinding, readBusBinding, writeBusBinding } from './context.js';
 import {
   advanceBusNotifications,
   formatBusNotificationDigest,
-  getBusInbox,
   readBusInbox,
   readBusNotifications,
   sendBusMessage,
-  waitForBusInbox,
 } from './service.js';
 
 function readHookInput() {
@@ -58,46 +56,33 @@ function printJson(value) {
 export async function runBusSendCli(args) {
   const sender = readFlag(args, '--sender', process.env.MINO_BUS_SENDER || process.env.USER || 'cli');
   const kind = readFlag(args, '--kind', 'message');
+  const thread = readFlag(args, '--thread');
+  const reply_to = readFlag(args, '--reply-to');
+  const to_reader = readFlag(args, '--to');
+  const deadline = readFlag(args, '--deadline');
   const metadata_json = readFlag(args, '--metadata');
-  const positional = removeFlags(args, ['--sender', '--kind', '--metadata']);
+  const expects_reply = args.includes('--expects-reply') ? true : undefined;
+  const positional = removeFlags(args, ['--sender', '--kind', '--thread', '--reply-to', '--to', '--deadline', '--metadata']);
   const [channel, ...messageParts] = positional;
   const message = messageParts.join(' ').trim();
 
   if (!channel || !message) {
-    console.error('Usage: bus-send <channel> <message> [--sender <name>] [--kind <kind>] [--metadata <json>]');
+    console.error('Usage: bus-send <channel> <message> [--sender <name>] [--kind <kind>] [--thread <thread>] [--reply-to <id>] [--to <reader>] [--deadline <iso8601>] [--expects-reply] [--metadata <json>]');
     process.exit(1);
   }
 
-  printJson(sendBusMessage({ channel, sender, message, kind, metadata_json }));
-}
-
-export async function runBusInboxCli(args) {
-  const since = readFlag(args, '--since', '0');
-  const limit = readFlag(args, '--limit', '50');
-  const positional = removeFlags(args, ['--since', '--limit']);
-  const [channel] = positional;
-
-  if (!channel) {
-    console.error('Usage: bus-inbox <channel> [--since <cursor>] [--limit <n>]');
-    process.exit(1);
-  }
-
-  printJson(getBusInbox({ channel, since: Number(since), limit: Number(limit) }));
-}
-
-export async function runBusWaitCli(args) {
-  const since = readFlag(args, '--since', '0');
-  const limit = readFlag(args, '--limit', '50');
-  const timeout_ms = readFlag(args, '--timeout-ms', '30000');
-  const positional = removeFlags(args, ['--since', '--limit', '--timeout-ms']);
-  const [channel] = positional;
-
-  if (!channel) {
-    console.error('Usage: bus-wait <channel> [--since <cursor>] [--timeout-ms <ms>] [--limit <n>]');
-    process.exit(1);
-  }
-
-  printJson(await waitForBusInbox({ channel, since: Number(since), timeout_ms: Number(timeout_ms), limit: Number(limit) }));
+  printJson(sendBusMessage({
+    channel,
+    sender,
+    message,
+    kind,
+    thread,
+    reply_to,
+    to_reader,
+    deadline,
+    expects_reply,
+    metadata_json,
+  }));
 }
 
 export async function runBusReadCli(args) {
@@ -142,13 +127,14 @@ export async function runBusHookCli(args) {
   const preview_chars = readFlag(args, '--preview-chars', '80');
   const format = readFlag(args, '--format', 'hook');
   const hookEventName = readFlag(args, '--hook-event', 'UserPromptSubmit');
+  const capabilities_json = readFlag(args, '--capabilities');
   const dryRun = args.includes('--dry-run');
-  const positional = removeFlags(args, ['--reader', '--limit', '--preview-chars', '--format', '--hook-event']);
+  const positional = removeFlags(args, ['--reader', '--limit', '--preview-chars', '--format', '--hook-event', '--capabilities']);
   const filtered = positional.filter(arg => arg !== '--dry-run');
   const [channel] = filtered;
 
   if (!channel || !reader) {
-    console.error('Usage: bus-hook <channel> --reader <name> [--format hook|json|text] [--limit <n>] [--preview-chars <n>] [--hook-event <name>] [--dry-run]');
+    console.error('Usage: bus-hook <channel> --reader <name> [--format hook|json|text] [--limit <n>] [--preview-chars <n>] [--hook-event <name>] [--capabilities <json>] [--dry-run]');
     process.exit(1);
   }
 
@@ -160,7 +146,7 @@ export async function runBusHookCli(args) {
   });
 
   if (!dryRun) {
-    advanceBusNotifications({ channel, reader, to_id: notifications.advanced_to });
+    advanceBusNotifications({ channel, reader, to_id: notifications.advanced_to, capabilities_json });
   }
 
   if (format === 'json') {
@@ -225,6 +211,7 @@ export async function runBusHookCurrentCli(args) {
   const agent = readFlag(args, '--agent');
   const format = readFlag(args, '--format', 'hook');
   const hookEventName = readFlag(args, '--hook-event', 'UserPromptSubmit');
+  const capabilities_json = readFlag(args, '--capabilities');
   const dryRun = args.includes('--dry-run');
   const hookInput = readHookInput();
   const cwd = hookInput.cwd || process.cwd();
@@ -264,6 +251,7 @@ export async function runBusHookCurrentCli(args) {
         channel: notification.channel,
         reader: notification.reader,
         to_id: notification.advanced_to,
+        capabilities_json,
       });
     });
   }

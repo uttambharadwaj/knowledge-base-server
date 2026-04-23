@@ -23,7 +23,7 @@ describe('tools', () => {
     const tools = getToolDefinitions();
     const names = tools.map(t => t.name);
     const expected = [
-      'bus_send', 'bus_inbox', 'bus_read', 'bus_wait',
+      'bus_send', 'bus_read',
       'kb_search', 'kb_list', 'kb_read', 'kb_ingest',
       'kb_write', 'kb_vault_status', 'kb_capture_youtube',
       'kb_capture_web', 'kb_capture_session', 'kb_capture_fix',
@@ -44,9 +44,7 @@ describe('tools', () => {
     assert.ok(!names.includes('kb_safety_check'));
     assert.ok(!names.includes('kb_capture_youtube'));
     assert.ok(!names.includes('bus_send'));
-    assert.ok(!names.includes('bus_inbox'));
     assert.ok(!names.includes('bus_read'));
-    assert.ok(!names.includes('bus_wait'));
     // Should still include read + limited write tools
     assert.ok(names.includes('kb_search'));
     assert.ok(names.includes('kb_ingest'));

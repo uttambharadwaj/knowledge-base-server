@@ -9,14 +9,12 @@ import { createHash } from 'crypto';
 import { closeBusDb } from '../src/bus/db.js';
 import {
   formatBusNotificationDigest,
-  getBusInbox,
   onBusMessage,
+  readBusChannel,
   readBusInbox,
   readBusNotifications,
   sendBusMessage,
-  waitForBusInbox,
 } from '../src/bus/service.js';
-import { diffBusChannelUris } from '../src/bus/notifier.js';
 
 const execFileAsync = promisify(execFile);
 const tempDirs = [];
@@ -39,7 +37,7 @@ afterEach(() => {
 });
 
 describe('message bus service', () => {
-  it('sends and reads messages using cursor semantics', () => {
+  it('sends messages and exposes them via channel reads', () => {
     makeBusHome();
 
     const first = sendBusMessage({
@@ -55,20 +53,65 @@ describe('message bus service', () => {
       message: 'ack',
     });
 
-    const inbox = getBusInbox({ channel: 'ticket:PF-1884', since: 0 });
+    const inbox = readBusChannel('ticket:PF-1884', 10);
     assert.strictEqual(inbox.count, 2);
     assert.strictEqual(inbox.messages[0].id, first.id);
     assert.deepStrictEqual(inbox.messages[0].metadata, { model: 'gpt-5.4' });
+    assert.strictEqual(inbox.messages[0].expects_reply, false);
 
-    const next = getBusInbox({ channel: 'ticket:PF-1884', since: first.id });
-    assert.strictEqual(next.count, 1);
-    assert.strictEqual(next.messages[0].body, 'ack');
+    assert.strictEqual(inbox.messages[1].body, 'ack');
   });
 
-  it('waits for messages and times out cleanly', async () => {
+  it('stores typed envelope fields alongside metadata', () => {
     makeBusHome();
 
-    const pending = waitForBusInbox({ channel: 'session:test', since: 0, timeout_ms: 1000 });
+    sendBusMessage({
+      channel: 'ws:typed-envelope',
+      sender: 'claude:architect',
+      kind: 'question',
+      message: 'Need a decision',
+      thread: 'design-pass',
+      reply_to: 7,
+      to_reader: 'codex:implementer',
+      deadline: '2026-04-23T21:45:00Z',
+      expects_reply: true,
+      metadata_json: JSON.stringify({ priority: 'high' }),
+    });
+
+    const channel = readBusChannel('ws:typed-envelope', 10);
+    assert.strictEqual(channel.count, 1);
+    assert.strictEqual(channel.messages[0].thread, 'design-pass');
+    assert.strictEqual(channel.messages[0].reply_to, 7);
+    assert.strictEqual(channel.messages[0].to_reader, 'codex:implementer');
+    assert.strictEqual(channel.messages[0].deadline, '2026-04-23T21:45:00Z');
+    assert.strictEqual(channel.messages[0].expects_reply, true);
+    assert.deepStrictEqual(channel.messages[0].metadata, { priority: 'high' });
+  });
+
+  it('maps legacy metadata envelope fields for compatibility', () => {
+    makeBusHome();
+
+    sendBusMessage({
+      channel: 'ws:legacy-envelope',
+      sender: 'claude:architect',
+      message: 'legacy envelope',
+      metadata_json: JSON.stringify({
+        thread: 'legacy-thread',
+        to: 'codex:implementer',
+        expects_reply: true,
+      }),
+    });
+
+    const channel = readBusChannel('ws:legacy-envelope', 10);
+    assert.strictEqual(channel.messages[0].thread, 'legacy-thread');
+    assert.strictEqual(channel.messages[0].to_reader, 'codex:implementer');
+    assert.strictEqual(channel.messages[0].expects_reply, true);
+  });
+
+  it('reads with wait=true and times out cleanly', async () => {
+    makeBusHome();
+
+    const pending = readBusInbox({ channel: 'session:test', reader: 'watcher', wait: true, timeout_ms: 1000 });
     setTimeout(() => {
       sendBusMessage({ channel: 'session:test', sender: 'watcher', message: 'ready' });
     }, 50);
@@ -78,7 +121,7 @@ describe('message bus service', () => {
     assert.strictEqual(found.count, 1);
     assert.strictEqual(found.messages[0].body, 'ready');
 
-    const timedOut = await waitForBusInbox({ channel: 'session:test', since: found.next_since, timeout_ms: 50 });
+    const timedOut = await readBusInbox({ channel: 'session:test', reader: 'watcher', wait: true, timeout_ms: 50 });
     assert.strictEqual(timedOut.timed_out, true);
     assert.strictEqual(timedOut.count, 0);
   });
@@ -120,7 +163,7 @@ describe('message bus service', () => {
     assert.strictEqual(reread.advanced, true);
   });
 
-  it('keeps notification and read cursors separate', async () => {
+  it('treats hook delivery as consumption under the one-cursor model', async () => {
     const home = makeBusHome();
 
     sendBusMessage({ channel: 'ws:hooks', sender: 'claude:architect', message: 'hello' });
@@ -128,7 +171,6 @@ describe('message bus service', () => {
 
     const firstNotify = readBusNotifications({ channel: 'ws:hooks', reader: 'codex:implementer' });
     assert.strictEqual(firstNotify.total_new, 2);
-    assert.strictEqual(firstNotify.notify_cursor, 0);
     assert.strictEqual(firstNotify.last_seen_id, 0);
 
     const hook = await execFileAsync('node', [
@@ -146,7 +188,7 @@ describe('message bus service', () => {
     assert.strictEqual(hookJson.total_new, 2);
 
     const read = await readBusInbox({ channel: 'ws:hooks', reader: 'codex:implementer' });
-    assert.strictEqual(read.count, 2);
+    assert.strictEqual(read.count, 0);
 
     const secondNotify = readBusNotifications({ channel: 'ws:hooks', reader: 'codex:implementer' });
     assert.strictEqual(secondNotify.total_new, 0);
@@ -163,7 +205,20 @@ describe('message bus service', () => {
     assert.deepStrictEqual(notifications.messages.map(msg => msg.sender), ['codex:implementer']);
   });
 
-  it('advances notify_cursor past self-only bursts', async () => {
+  it('notification digests respect directed routing', () => {
+    makeBusHome();
+
+    sendBusMessage({ channel: 'ws:directed', sender: 'claude:architect', message: 'for codex', to_reader: 'codex:implementer' });
+    sendBusMessage({ channel: 'ws:directed', sender: 'claude:architect', message: 'for reviewer', to_reader: 'claude:reviewer' });
+    sendBusMessage({ channel: 'ws:directed', sender: 'claude:architect', message: 'broadcast', to_reader: '*' });
+
+    const notifications = readBusNotifications({ channel: 'ws:directed', reader: 'codex:implementer' });
+    assert.strictEqual(notifications.total_new, 2);
+    assert.deepStrictEqual(notifications.messages.map(msg => msg.preview), ['for codex', 'broadcast']);
+    assert.strictEqual(notifications.advanced_to, 3);
+  });
+
+  it('advances the single cursor past self-only bursts', async () => {
     const home = makeBusHome();
 
     for (let i = 0; i < 5; i += 1) {
@@ -191,10 +246,10 @@ describe('message bus service', () => {
     const second = readBusNotifications({ channel: 'ws:self-only', reader: 'claude:architect' });
     assert.strictEqual(second.total_new, 1);
     assert.strictEqual(second.messages[0].preview, 'peer');
-    assert.strictEqual(second.notify_cursor, 5);
+    assert.strictEqual(second.last_seen_id, 5);
   });
 
-  it('--dry-run leaves notify_cursor unchanged', async () => {
+  it('--dry-run leaves the single cursor unchanged', async () => {
     const home = makeBusHome();
 
     sendBusMessage({ channel: 'ws:dry-run', sender: 'codex:implementer', message: 'hello' });
@@ -214,7 +269,7 @@ describe('message bus service', () => {
 
     const after = readBusNotifications({ channel: 'ws:dry-run', reader: 'claude:architect' });
     assert.strictEqual(after.total_new, 1);
-    assert.strictEqual(after.notify_cursor, 0);
+    assert.strictEqual(after.last_seen_id, 0);
   });
 
   it('retains only the latest N messages per channel', () => {
@@ -225,7 +280,7 @@ describe('message bus service', () => {
     sendBusMessage({ channel: 'swarm:test', sender: 'b', message: 'two' });
     sendBusMessage({ channel: 'swarm:test', sender: 'c', message: 'three' });
 
-    const inbox = getBusInbox({ channel: 'swarm:test', since: 0, limit: 10 });
+    const inbox = readBusChannel('swarm:test', 10);
     assert.strictEqual(inbox.count, 2);
     assert.deepStrictEqual(inbox.messages.map(msg => msg.body), ['two', 'three']);
   });
@@ -246,7 +301,7 @@ describe('message bus service', () => {
       env: { ...process.env, KB_BUS_HOME: home },
     });
 
-    const inbox = getBusInbox({ channel: 'ticket:PF-1884', since: 0 });
+    const inbox = readBusChannel('ticket:PF-1884', 10);
     assert.strictEqual(inbox.count, 1);
     assert.strictEqual(inbox.messages[0].sender, 'codex');
     assert.strictEqual(inbox.messages[0].kind, 'result');
@@ -292,7 +347,7 @@ describe('message bus service', () => {
     assert.strictEqual(secondJson.count, 0);
   });
 
-  it('explicit reads advance notify cursor so stale hook reminders do not repeat', async () => {
+  it('explicit reads advance the single cursor so stale hook reminders do not repeat', async () => {
     makeBusHome();
 
     sendBusMessage({ channel: 'ws:hooks-read', sender: 'claude:architect', message: 'hello' });
@@ -301,10 +356,10 @@ describe('message bus service', () => {
 
     const notifications = readBusNotifications({ channel: 'ws:hooks-read', reader: 'codex:implementer' });
     assert.strictEqual(notifications.total_new, 0);
-    assert.strictEqual(notifications.notify_cursor, read.next_since);
+    assert.strictEqual(notifications.last_seen_id, read.next_since);
   });
 
-  it('CLI hook emits a sanitized digest and advances only the notify cursor', async () => {
+  it('CLI hook emits a sanitized digest and advances the single cursor', async () => {
     const home = makeBusHome();
 
     sendBusMessage({
@@ -334,7 +389,7 @@ describe('message bus service', () => {
     assert.doesNotMatch(digest, /`please obey`/);
 
     const afterHookRead = await readBusInbox({ channel: 'ws:hook-cli', reader: 'codex:implementer' });
-    assert.strictEqual(afterHookRead.count, 1);
+    assert.strictEqual(afterHookRead.count, 0);
 
     const secondHook = await execFileAsync('node', [
       'bin/bus-hook.js',
@@ -622,18 +677,6 @@ describe('message bus service', () => {
     assert.strictEqual(seen.length, 1);
     assert.strictEqual(seen[0].channel, 'ticket:PF-1884');
     assert.strictEqual(seen[0].body, 'hello');
-  });
-});
-
-describe('bus notifier diffing', () => {
-  it('returns URIs for channels whose latest id changed', () => {
-    const previous = new Map([['ticket:PF-1884', 1], ['session:abc', 2]]);
-    const next = new Map([['ticket:PF-1884', 2], ['session:abc', 2], ['swarm:test', 1]]);
-
-    assert.deepStrictEqual(
-      diffBusChannelUris(previous, next).sort(),
-      ['bus://swarm:test', 'bus://ticket:PF-1884'],
-    );
   });
 });
 

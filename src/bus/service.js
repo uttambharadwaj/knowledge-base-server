@@ -1,6 +1,7 @@
 import { getBusDb } from './db.js';
 import { getBusPollMs, getBusResourceLimit, getBusRetentionMessages } from './config.js';
 
+const PRESENCE_STALE_MS = 5 * 60 * 1000;
 const busListeners = new Set();
 
 function sleep(ms) {
@@ -9,25 +10,31 @@ function sleep(ms) {
 
 function parseMetadata(metadataJson) {
   if (!metadataJson) return null;
-  return JSON.parse(metadataJson);
-}
-
-function mapMessage(row) {
-  return {
-    id: row.id,
-    channel: row.channel,
-    sender: row.sender,
-    kind: row.kind,
-    body: row.body,
-    metadata: parseMetadata(row.metadata_json),
-    created_at: row.created_at,
-  };
+  try {
+    return JSON.parse(metadataJson);
+  } catch {
+    return null;
+  }
 }
 
 function requireText(value, name) {
   const trimmed = typeof value === 'string' ? value.trim() : '';
   if (!trimmed) throw new Error(`${name} is required`);
   return trimmed;
+}
+
+function normalizeOptionalText(value) {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return trimmed || null;
+}
+
+function normalizeBoolean(value) {
+  return value === true || value === 'true' || value === 1 || value === '1';
+}
+
+function normalizeReplyTo(value) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
 }
 
 function clampLimit(limit, fallback = 50, max = 500) {
@@ -42,49 +49,118 @@ function normalizeSince(since) {
   return Math.floor(value);
 }
 
-function normalizeTimeout(timeout_ms) {
-  return clampLimit(timeout_ms, 30000, 300000);
+function normalizeTimeout(timeoutMs) {
+  return clampLimit(timeoutMs, 30000, 300000);
+}
+
+function getEnvelope(metadata, overrides = {}) {
+  return {
+    thread: normalizeOptionalText(overrides.thread ?? metadata?.thread),
+    reply_to: normalizeReplyTo(overrides.reply_to ?? metadata?.reply_to),
+    to_reader: normalizeOptionalText(overrides.to_reader ?? overrides.to ?? metadata?.to_reader ?? metadata?.to),
+    deadline: normalizeOptionalText(overrides.deadline ?? metadata?.deadline),
+    expects_reply: overrides.expects_reply === undefined
+      ? normalizeBoolean(metadata?.expects_reply)
+      : normalizeBoolean(overrides.expects_reply),
+  };
+}
+
+function mapMessage(row) {
+  const metadata = parseMetadata(row.metadata_json);
+  const envelope = getEnvelope(metadata, row);
+  return {
+    id: row.id,
+    channel: row.channel,
+    sender: row.sender,
+    kind: row.kind,
+    body: row.body,
+    metadata,
+    thread: envelope.thread,
+    reply_to: envelope.reply_to,
+    to_reader: envelope.to_reader,
+    deadline: envelope.deadline,
+    expects_reply: envelope.expects_reply,
+    created_at: row.created_at,
+  };
 }
 
 function readReaderState(reader, channel) {
   const row = getBusDb().prepare(`
-    SELECT last_seen_id, notify_cursor
+    SELECT last_seen_id, last_hook_at, capabilities_json
     FROM bus_readers
     WHERE reader = ? AND channel = ?
   `).get(reader, channel);
-  const lastSeenId = normalizeSince(row?.last_seen_id ?? 0);
-  const notifyCursor = Math.max(lastSeenId, normalizeSince(row?.notify_cursor ?? 0));
-  return { last_seen_id: lastSeenId, notify_cursor: notifyCursor };
+
+  return {
+    last_seen_id: normalizeSince(row?.last_seen_id ?? 0),
+    last_hook_at: row?.last_hook_at ?? null,
+    capabilities_json: row?.capabilities_json ?? null,
+  };
 }
 
-function writeReaderCursor(reader, channel, lastSeenId) {
+function writeReaderState(reader, channel, {
+  last_seen_id,
+  last_hook_at = null,
+  capabilities_json = null,
+}) {
   getBusDb().prepare(`
-    INSERT INTO bus_readers (reader, channel, last_seen_id, notify_cursor, updated_at)
-    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+    INSERT INTO bus_readers (reader, channel, last_seen_id, last_hook_at, capabilities_json, updated_at)
+    VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(reader, channel) DO UPDATE SET
       last_seen_id = CASE
         WHEN excluded.last_seen_id > bus_readers.last_seen_id THEN excluded.last_seen_id
         ELSE bus_readers.last_seen_id
       END,
-      notify_cursor = CASE
-        WHEN excluded.notify_cursor > bus_readers.notify_cursor THEN excluded.notify_cursor
-        ELSE bus_readers.notify_cursor
-      END,
+      last_hook_at = COALESCE(excluded.last_hook_at, bus_readers.last_hook_at),
+      capabilities_json = COALESCE(excluded.capabilities_json, bus_readers.capabilities_json),
       updated_at = CURRENT_TIMESTAMP
-  `).run(reader, channel, normalizeSince(lastSeenId), normalizeSince(lastSeenId));
+  `).run(
+    reader,
+    channel,
+    normalizeSince(last_seen_id),
+    last_hook_at,
+    capabilities_json,
+  );
 }
 
-function writeNotifyCursor(reader, channel, notifyCursor) {
+export function writeBusPresence({ reader, channel, capabilities_json = null }) {
+  const cleanReader = requireText(reader, 'reader');
+  const cleanChannel = requireText(channel, 'channel');
+  const capabilities = capabilities_json ? JSON.stringify(JSON.parse(capabilities_json)) : null;
+
   getBusDb().prepare(`
-    INSERT INTO bus_readers (reader, channel, last_seen_id, notify_cursor, updated_at)
-    VALUES (?, ?, 0, ?, CURRENT_TIMESTAMP)
+    INSERT INTO bus_presence (reader, channel, last_seen_at, capabilities_json, updated_at)
+    VALUES (?, ?, CURRENT_TIMESTAMP, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(reader, channel) DO UPDATE SET
-      notify_cursor = CASE
-        WHEN excluded.notify_cursor > bus_readers.notify_cursor THEN excluded.notify_cursor
-        ELSE bus_readers.notify_cursor
-      END,
+      last_seen_at = CURRENT_TIMESTAMP,
+      capabilities_json = COALESCE(excluded.capabilities_json, bus_presence.capabilities_json),
       updated_at = CURRENT_TIMESTAMP
-  `).run(reader, channel, normalizeSince(notifyCursor));
+  `).run(cleanReader, cleanChannel, capabilities);
+
+  return {
+    reader: cleanReader,
+    channel: cleanChannel,
+    capabilities_json: capabilities,
+  };
+}
+
+function readBusPresence(channel) {
+  const cleanChannel = requireText(channel, 'channel');
+  const rows = getBusDb().prepare(`
+    SELECT reader, channel, last_seen_at, capabilities_json, updated_at
+    FROM bus_presence
+    WHERE channel = ?
+    ORDER BY reader ASC
+  `).all(cleanChannel);
+
+  const now = Date.now();
+  const live = [];
+  const stale = [];
+  for (const row of rows) {
+    const bucket = now - Date.parse(row.last_seen_at) <= PRESENCE_STALE_MS ? live : stale;
+    bucket.push(row.reader);
+  }
+  return { live, stale };
 }
 
 function emitBusMessage(message) {
@@ -98,18 +174,42 @@ export function onBusMessage(listener) {
   return () => busListeners.delete(listener);
 }
 
-export function sendBusMessage({ channel, sender, message, kind = 'message', metadata_json }) {
+export function sendBusMessage({
+  channel,
+  sender,
+  message,
+  kind = 'message',
+  metadata_json,
+  thread,
+  reply_to,
+  to_reader,
+  deadline,
+  expects_reply,
+}) {
   const db = getBusDb();
   const cleanChannel = requireText(channel, 'channel');
   const cleanSender = requireText(sender, 'sender');
   const cleanMessage = requireText(message, 'message');
   const cleanKind = requireText(kind, 'kind');
-  const metadata = metadata_json ? JSON.stringify(JSON.parse(metadata_json)) : null;
+  const metadata = parseMetadata(metadata_json);
+  const serializedMetadata = metadata ? JSON.stringify(metadata) : null;
+  const envelope = getEnvelope(metadata, { thread, reply_to, to_reader, deadline, expects_reply });
 
   const result = db.prepare(`
-    INSERT INTO bus_messages (channel, sender, kind, body, metadata_json)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(cleanChannel, cleanSender, cleanKind, cleanMessage, metadata);
+    INSERT INTO bus_messages (channel, sender, kind, body, metadata_json, thread, reply_to, to_reader, deadline, expects_reply)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    cleanChannel,
+    cleanSender,
+    cleanKind,
+    cleanMessage,
+    serializedMetadata,
+    envelope.thread,
+    envelope.reply_to,
+    envelope.to_reader,
+    envelope.deadline,
+    envelope.expects_reply ? 1 : 0,
+  );
 
   pruneChannel(cleanChannel);
   const created = getMessageById(result.lastInsertRowid);
@@ -134,21 +234,21 @@ function pruneChannel(channel) {
 
 export function getMessageById(id) {
   const row = getBusDb().prepare(`
-    SELECT id, channel, sender, kind, body, metadata_json, created_at
+    SELECT id, channel, sender, kind, body, metadata_json, thread, reply_to, to_reader, deadline, expects_reply, created_at
     FROM bus_messages
     WHERE id = ?
   `).get(id);
   return row ? mapMessage(row) : null;
 }
 
-export function getBusInbox({ channel, since = 0, limit = 50 }) {
+function readChannelMessages({ channel, since = 0, limit = 50 }) {
   const cleanChannel = requireText(channel, 'channel');
   const cursor = normalizeSince(since);
   const pageSize = clampLimit(limit);
   const db = getBusDb();
 
   const rows = db.prepare(`
-    SELECT id, channel, sender, kind, body, metadata_json, created_at
+    SELECT id, channel, sender, kind, body, metadata_json, thread, reply_to, to_reader, deadline, expects_reply, created_at
     FROM bus_messages
     WHERE channel = ? AND id > ?
     ORDER BY id ASC
@@ -171,21 +271,21 @@ export function getBusInbox({ channel, since = 0, limit = 50 }) {
   };
 }
 
-export async function waitForBusInbox({ channel, since = 0, timeout_ms = 30000, limit = 50 }) {
+async function waitForChannelMessages({ channel, since = 0, timeout_ms = 30000, limit = 50 }) {
   const cleanChannel = requireText(channel, 'channel');
   const cursor = normalizeSince(since);
   const timeout = normalizeTimeout(timeout_ms);
   const deadline = Date.now() + timeout;
 
   while (Date.now() <= deadline) {
-    const inbox = getBusInbox({ channel: cleanChannel, since: cursor, limit });
+    const inbox = readChannelMessages({ channel: cleanChannel, since: cursor, limit });
     if (inbox.count > 0) {
       return { ...inbox, timed_out: false };
     }
     await sleep(getBusPollMs());
   }
 
-  const latest = getBusInbox({ channel: cleanChannel, since: cursor, limit: 1 });
+  const latest = readChannelMessages({ channel: cleanChannel, since: cursor, limit: 1 });
   return {
     channel: cleanChannel,
     messages: [],
@@ -201,21 +301,20 @@ export async function readBusInbox({ channel, reader, limit = 50, wait = false, 
   const cleanReader = requireText(reader, 'reader');
   const shouldWait = wait === true || wait === 'true';
   const shouldPeek = peek === true || peek === 'true';
-  const { last_seen_id: cursor, notify_cursor } = readReaderState(cleanReader, cleanChannel);
+  const { last_seen_id: cursor } = readReaderState(cleanReader, cleanChannel);
 
   const inbox = shouldWait
-    ? await waitForBusInbox({ channel: cleanChannel, since: cursor, timeout_ms, limit })
-    : getBusInbox({ channel: cleanChannel, since: cursor, limit });
+    ? await waitForChannelMessages({ channel: cleanChannel, since: cursor, timeout_ms, limit })
+    : readChannelMessages({ channel: cleanChannel, since: cursor, limit });
 
   if (!shouldPeek && inbox.count > 0) {
-    writeReaderCursor(cleanReader, cleanChannel, inbox.next_since);
+    writeReaderState(cleanReader, cleanChannel, { last_seen_id: inbox.next_since });
   }
 
   return {
     reader: cleanReader,
     ...inbox,
     cursor,
-    notify_cursor: shouldPeek ? notify_cursor : Math.max(notify_cursor, inbox.next_since),
     advanced: shouldPeek ? false : inbox.count > 0,
   };
 }
@@ -223,19 +322,29 @@ export async function readBusInbox({ channel, reader, limit = 50, wait = false, 
 function readNotificationRows(channel, reader, since, limit) {
   const db = getBusDb();
   const rows = db.prepare(`
-    SELECT id, channel, sender, kind, body, metadata_json, created_at
+    SELECT id, channel, sender, kind, body, metadata_json, thread, reply_to, to_reader, deadline, expects_reply, created_at
     FROM bus_messages
-    WHERE channel = ? AND sender != ? AND id > ?
+    WHERE channel = ?
+      AND sender != ?
+      AND id > ?
+      AND (to_reader IS NULL OR to_reader = ? OR to_reader = '*')
     ORDER BY id ASC
     LIMIT ?
-  `).all(channel, reader, since, limit);
+  `).all(channel, reader, since, reader, limit);
+
   const stats = db.prepare(`
     SELECT
-      SUM(CASE WHEN sender != ? THEN 1 ELSE 0 END) AS total_new,
+      SUM(CASE
+        WHEN sender != ?
+         AND (to_reader IS NULL OR to_reader = ? OR to_reader = '*')
+        THEN 1
+        ELSE 0
+      END) AS total_new,
       MAX(id) AS latest_id
     FROM bus_messages
     WHERE channel = ? AND id > ?
-  `).get(reader, channel, since);
+  `).get(reader, reader, channel, since);
+
   return {
     rows,
     total_new: Number(stats?.total_new ?? 0),
@@ -254,7 +363,6 @@ function sanitizeDigestText(value) {
 function sanitizePreview(body, maxChars = 80) {
   const firstLine = String(body ?? '').split(/\r?\n/, 1)[0] ?? '';
   const normalized = sanitizeDigestText(firstLine);
-
   if (!normalized) return '(no preview)';
   if (normalized.length <= maxChars) return normalized;
   return `${normalized.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
@@ -265,39 +373,47 @@ export function readBusNotifications({ channel, reader, limit = 5, preview_chars
   const cleanReader = requireText(reader, 'reader');
   const pageSize = clampLimit(limit, 5, 20);
   const previewChars = clampLimit(preview_chars, 80, 240);
-  const { last_seen_id, notify_cursor } = readReaderState(cleanReader, cleanChannel);
-  const startCursor = Math.max(last_seen_id, notify_cursor);
-  const { rows, total_new, latest_id } = readNotificationRows(cleanChannel, cleanReader, startCursor, pageSize);
+  const { last_seen_id, last_hook_at } = readReaderState(cleanReader, cleanChannel);
+  const { rows, total_new, latest_id } = readNotificationRows(cleanChannel, cleanReader, last_seen_id, pageSize);
 
   return {
     reader: cleanReader,
     channel: cleanChannel,
     last_seen_id,
-    notify_cursor,
+    last_hook_at,
     total_new,
     latest_id,
     returned_count: rows.length,
-    advanced_to: Math.max(latest_id, startCursor),
+    advanced_to: latest_id,
+    presence: readBusPresence(cleanChannel),
     messages: rows.map(row => ({
       id: row.id,
       sender: row.sender,
       kind: row.kind,
+      to_reader: row.to_reader ?? null,
+      expects_reply: Boolean(row.expects_reply),
       preview: sanitizePreview(row.body, previewChars),
     })),
   };
 }
 
-export function advanceBusNotifications({ channel, reader, to_id }) {
+export function advanceBusNotifications({ channel, reader, to_id, capabilities_json = null }) {
   const cleanChannel = requireText(channel, 'channel');
   const cleanReader = requireText(reader, 'reader');
   const cursor = normalizeSince(to_id);
-  writeNotifyCursor(cleanReader, cleanChannel, cursor);
+  writeReaderState(cleanReader, cleanChannel, {
+    last_seen_id: cursor,
+    last_hook_at: new Date().toISOString(),
+    capabilities_json: capabilities_json ? JSON.stringify(JSON.parse(capabilities_json)) : null,
+  });
+  writeBusPresence({ channel: cleanChannel, reader: cleanReader, capabilities_json });
+
   const state = readReaderState(cleanReader, cleanChannel);
   return {
     reader: cleanReader,
     channel: cleanChannel,
-    notify_cursor: state.notify_cursor,
     last_seen_id: state.last_seen_id,
+    last_hook_at: state.last_hook_at,
   };
 }
 
@@ -306,8 +422,17 @@ export function formatBusNotificationDigest(notificationState) {
 
   const noun = notificationState.total_new === 1 ? 'message' : 'messages';
   const lines = [`[bus] ${sanitizeDigestText(notificationState.channel)} — ${notificationState.total_new} new ${noun}:`];
+  const live = notificationState.presence?.live ?? [];
+  const stale = notificationState.presence?.stale ?? [];
+  if (live.length > 0 || stale.length > 0) {
+    const presenceBits = [];
+    if (live.length > 0) presenceBits.push(`live: ${live.join(', ')}`);
+    if (stale.length > 0) presenceBits.push(`stale: ${stale.join(', ')}`);
+    lines.push(`  • presence — ${presenceBits.join(' | ')}`);
+  }
   for (const message of notificationState.messages) {
-    lines.push(`  • #${message.id} ${sanitizeDigestText(message.sender)} (${sanitizeDigestText(message.kind)}) — "${message.preview}"`);
+    const toReader = message.to_reader ? ` → ${sanitizeDigestText(message.to_reader)}` : '';
+    lines.push(`  • #${message.id} ${sanitizeDigestText(message.sender)} (${sanitizeDigestText(message.kind)}${toReader}) — "${message.preview}"`);
   }
   if (notificationState.total_new > notificationState.messages.length) {
     lines.push(`  • …and ${notificationState.total_new - notificationState.messages.length} more`);
@@ -320,7 +445,7 @@ export function readBusChannel(channel, limit = getBusResourceLimit()) {
   const cleanChannel = requireText(channel, 'channel');
   const db = getBusDb();
   const rows = db.prepare(`
-    SELECT id, channel, sender, kind, body, metadata_json, created_at
+    SELECT id, channel, sender, kind, body, metadata_json, thread, reply_to, to_reader, deadline, expects_reply, created_at
     FROM bus_messages
     WHERE channel = ?
     ORDER BY id DESC
@@ -331,6 +456,7 @@ export function readBusChannel(channel, limit = getBusResourceLimit()) {
   return {
     channel: cleanChannel,
     messages,
+    count: messages.length,
     latest_id: messages.at(-1)?.id ?? 0,
   };
 }

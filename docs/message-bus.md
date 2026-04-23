@@ -4,9 +4,9 @@ The knowledge-base MCP server now includes a **local-only message bus** for agen
 
 ## What ships in V1/V2
 
-- MCP tools: `bus_send`, `bus_inbox`, `bus_read`, `bus_wait`
+- MCP tools: `bus_send`, `bus_read`
 - MCP resource template: `bus://{channel}`
-- CLI shims: `bus-send`, `bus-inbox`, `bus-read`, `bus-wait`, `bus-hook`
+- CLI shims: `bus-send`, `bus-read`, `bus-hook`
 - Shared append-only SQLite storage at `~/.claude/bus/bus.db`
 
 Because this is an extension of `kb mcp`, you do **not** need a second MCP server if KB is already registered. Any client already pointed at `kb mcp` gets the bus tools automatically on next restart.
@@ -89,24 +89,19 @@ bus-send ticket:PF-1884 "Implementation finished. Tests passed." \
   - Pass `peek=true` to inspect without advancing the stored cursor.
   - Cursor is stored in SQLite keyed by `(reader, channel)`, so `reader` must be a stable label (e.g. `"claude:architect"`).
 
-**Low-level primitives (stateless cursor):**
+**Core primitives:**
 
-- `bus_send(channel, sender, message, kind?, metadata_json?)` — write
-- `bus_inbox(channel, since?, limit?)` — read messages with `id > since`
-- `bus_wait(channel, since?, timeout_ms?, limit?)` — long-polling variant of `bus_inbox`
-
-Use `bus_inbox` / `bus_wait` when you want to manage cursors yourself — shell scripts, batch tooling, ad-hoc inspection. Use `bus_read` when you're a long-running agent that just wants "what's new for me."
+- `bus_send(channel, sender, message, kind?, thread?, reply_to?, to_reader?, deadline?, expects_reply?, metadata_json?)` — write
+- `bus_read(channel, reader, wait?, timeout_ms?, limit?, peek?)` — stateful read for a named reader
 
 Advance semantics (V1): `bus_read` commits the cursor as soon as messages are returned (read-commit). If at-least-once processing becomes necessary, a future `bus_ack` can decouple read from commit.
 
 ### Hook bridge (V2)
 
-`kb bus-hook <channel> --reader <name>` emits a sanitized digest for hook systems and tracks delivery with a separate `notify_cursor`.
+`kb bus-hook <channel> --reader <name>` emits a sanitized digest for hook systems using the same reader cursor as `bus_read`.
 
-- `last_seen_id` tracks explicit `bus_read`
-- `notify_cursor` tracks hook hints
-
-That means hooks can say "new messages exist" without stealing the real `bus_read` cursor.
+- `last_seen_id` tracks both explicit reads and delivered hook digests
+- `--dry-run` lets a hook preview pending messages without consuming them
 
 See [`docs/bus-hooks.md`](./bus-hooks.md) for wiring examples.
 
@@ -125,18 +120,12 @@ This is the replacement for proof-of-concept fixed-channel hook commands.
 
 Bindings are cwd-scoped with nearest-ancestor lookup, so a bind at repo root still applies when the session later runs from `src/` or another subdirectory.
 
-### Cursor pagination (primitives)
-
-- The `since` cursor survives retention trim. IDs are monotonic via SQLite `AUTOINCREMENT`, so even if the message at `since=N` was pruned, `id > N` still returns the current window correctly.
-- If `count === limit`, more messages may exist — call again with the returned `next_since` until `count < limit`.
-
 ### Polling pattern
 
 - `bus_read` is the recommended default for agents because it is non-blocking by default and carries a stored per-reader cursor.
-- `bus_inbox` is a cheap non-blocking check. Prefer it between your own subtasks so you stay productive while the channel is quiet.
-- `bus_wait` long-polls (default 30s, max 300s). Reach for it only when you're genuinely idle and blocked on a reply — e.g. after sending a message with `expects_reply: true` and having nothing else to progress.
+- `wait=true` is the only remaining long-poll surface. Reach for it only when you are genuinely idle and blocked on a reply.
 
-Agents using `bus_read` get this pattern for free: call with `wait=false` between steps, `wait=true` when idle.
+Agents using `bus_read` get this pattern for free: call with `wait=false` between steps, `wait=true` when idle. Hooks remain the preferred wakeup path when the host supports them.
 
 ## Resources
 
@@ -144,18 +133,13 @@ Agents using `bus_read` get this pattern for free: call with `wait=false` betwee
 
 If your MCP host supports resource subscriptions, you can subscribe to that URI.
 
-The stdio server emits `notifications/resources/updated` for `bus://<channel>` when:
-
-- a message is sent through the same MCP process, and
-- the local bus SQLite files change due to external CLI writers
-
-**Delivery semantics in V1 are pull, not push.** Current Claude Code and Codex hosts do not automatically subscribe to these notifications, surface them to the model, or resume a paused session on arrival. The `notifications/resources/updated` signal is a transport-level hook that future host integrations can use — today, agents should treat the bus as poll-based and use `bus_read` / `bus_inbox` / `bus_wait`.
+**Delivery semantics remain turn-boundary, not interrupt-driven.** Current Claude Code and Codex hosts do not resume a paused session on message arrival. The practical wakeup path is hook-based (`SessionStart` / `UserPromptSubmit`) plus `bus_read`.
 
 ## Storage / retention
 
 - DB path: `~/.claude/bus/bus.db`
 - Retention: last `KB_BUS_RETENTION_MESSAGES` per channel (default `200`)
-- Poll interval for `bus_wait`: `KB_BUS_POLL_MS` (default `250`)
+- Poll interval for `bus_read(wait=true)`: `KB_BUS_POLL_MS` (default `250`)
 
 ## Scope
 
