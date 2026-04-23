@@ -2,7 +2,10 @@
 // bin/kb.js — CLI entry point
 // Commands: start, stop, mcp, register, ingest <path>, search <query>, status, setup, bus-send, bus-inbox, bus-wait
 
+import { lockPreferredNodeRuntime } from '../src/cli/runtime-node.js';
 import 'dotenv/config';
+
+await lockPreferredNodeRuntime(import.meta.url);
 
 const command = process.argv[2];
 const args = process.argv.slice(3);
