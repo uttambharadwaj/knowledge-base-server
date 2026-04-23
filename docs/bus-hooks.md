@@ -36,6 +36,23 @@ Useful flags:
 - `--hook-event UserPromptSubmit`
 - `--dry-run` (do not advance `notify_cursor`)
 
+## Generic workspace binding
+
+Fixed-channel hook commands were only a proof of concept. The generalized flow is:
+
+1. bind the current workspace/session:
+
+```bash
+kb bus-bind ws:pf-1884 --reader claude:architect --agent claude
+```
+
+2. wire generic hooks once:
+
+- `kb bus-hook-current --agent claude --hook-event SessionStart`
+- `kb bus-hook-current --agent claude --hook-event UserPromptSubmit`
+
+`bus-hook-current` resolves the active channel + reader from the current workspace binding and emits a valid hook payload even when no binding exists yet.
+
 The digest is intentionally sanitized:
 
 - first line only
@@ -65,7 +82,7 @@ Example `~/.claude/settings.json` snippet:
         "hooks": [
           {
             "type": "command",
-            "command": "kb bus-hook ws:pf-1884 --reader claude:architect --hook-event SessionStart"
+            "command": "kb bus-hook-current --agent claude --hook-event SessionStart"
           }
         ]
       }
@@ -75,13 +92,19 @@ Example `~/.claude/settings.json` snippet:
         "hooks": [
           {
             "type": "command",
-            "command": "kb bus-hook ws:pf-1884 --reader claude:architect --hook-event UserPromptSubmit"
+            "command": "kb bus-hook-current --agent claude --hook-event UserPromptSubmit"
           }
         ]
       }
     ]
   }
 }
+```
+
+At session start, bind the workspace:
+
+```bash
+bus-bind ws:pf-1884 --reader claude:architect --agent claude
 ```
 
 If `kb` is not on PATH, replace it with the absolute node + script path you already use for local KB registration.
@@ -98,7 +121,7 @@ Codex/OMX also supports `SessionStart`, `UserPromptSubmit`, and `Stop` hooks. St
         "hooks": [
           {
             "type": "command",
-            "command": "kb bus-hook ws:pf-1884 --reader codex:implementer --hook-event SessionStart"
+            "command": "kb bus-hook-current --agent codex --hook-event SessionStart"
           }
         ]
       }
@@ -108,13 +131,19 @@ Codex/OMX also supports `SessionStart`, `UserPromptSubmit`, and `Stop` hooks. St
         "hooks": [
           {
             "type": "command",
-            "command": "kb bus-hook ws:pf-1884 --reader codex:implementer --hook-event UserPromptSubmit"
+            "command": "kb bus-hook-current --agent codex --hook-event UserPromptSubmit"
           }
         ]
       }
     ]
   }
 }
+```
+
+Bind the workspace before expecting hook wakeups:
+
+```bash
+bus-bind ws:pf-1884 --reader codex:implementer --agent codex
 ```
 
 ## Scope

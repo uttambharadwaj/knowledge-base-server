@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { clearBusBinding, readBusBinding, writeBusBinding } from './context.js';
 import {
   advanceBusNotifications,
   formatBusNotificationDigest,
@@ -7,6 +9,25 @@ import {
   sendBusMessage,
   waitForBusInbox,
 } from './service.js';
+
+function readHookInput() {
+  if (process.stdin.isTTY) return {};
+  let raw = '';
+  try {
+    raw = readFileSync(0, 'utf8').trim();
+  } catch (error) {
+    if (error && typeof error === 'object' && error.code === 'EAGAIN') {
+      return {};
+    }
+    throw error;
+  }
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
 
 function readFlag(args, name, fallback = undefined) {
   const index = args.findIndex(arg => arg === name || arg.startsWith(`${name}=`));
@@ -160,4 +181,72 @@ export async function runBusHookCli(args) {
       additionalContext: digest,
     },
   });
+}
+
+export async function runBusBindCli(args) {
+  const reader = readFlag(args, '--reader');
+  const agent = readFlag(args, '--agent');
+  const positional = removeFlags(args, ['--reader', '--agent']);
+  const [channel] = positional;
+  const cwd = process.cwd();
+
+  if (!channel || !reader || !agent) {
+    console.error('Usage: bus-bind <channel> --reader <name> --agent <claude|codex>');
+    process.exit(1);
+  }
+
+  printJson(writeBusBinding({ agent, cwd, channel, reader }));
+}
+
+export async function runBusUnbindCli(args) {
+  const agent = readFlag(args, '--agent');
+  const cwd = process.cwd();
+  if (!agent) {
+    console.error('Usage: bus-unbind --agent <claude|codex>');
+    process.exit(1);
+  }
+  clearBusBinding({ agent, cwd });
+  printJson({ ok: true, agent, cwd });
+}
+
+export async function runBusHookCurrentCli(args) {
+  const agent = readFlag(args, '--agent');
+  const format = readFlag(args, '--format', 'hook');
+  const hookEventName = readFlag(args, '--hook-event', 'UserPromptSubmit');
+  const dryRun = args.includes('--dry-run');
+  const hookInput = readHookInput();
+  const cwd = hookInput.cwd || process.cwd();
+
+  if (!agent) {
+    console.error('Usage: bus-hook-current --agent <claude|codex> [--hook-event <name>] [--format hook|json|text] [--dry-run]');
+    process.exit(1);
+  }
+
+  const binding = readBusBinding({ agent, cwd });
+  if (!binding) {
+    if (format === 'json') {
+      printJson({ agent, cwd, binding: null, total_new: 0 });
+      return;
+    }
+    if (format === 'text') return;
+    printJson({
+      additional_context: '',
+      hookSpecificOutput: {
+        hookEventName,
+        additionalContext: '',
+      },
+    });
+    return;
+  }
+
+  await runBusHookCli([
+    binding.channel,
+    '--reader',
+    binding.reader,
+    '--hook-event',
+    hookEventName,
+    '--format',
+    format,
+    ...(dryRun ? ['--dry-run'] : []),
+  ]);
 }

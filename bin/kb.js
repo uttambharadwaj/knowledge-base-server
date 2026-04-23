@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // bin/kb.js — CLI entry point
-// Commands: start, stop, mcp, register, ingest <path>, search <query>, status, setup, bus-send, bus-inbox, bus-read, bus-wait, bus-hook
+// Commands: start, stop, mcp, register, ingest <path>, search <query>, status, setup, bus-send, bus-inbox, bus-read, bus-wait, bus-hook, bus-bind, bus-unbind, bus-hook-current
 
 import { lockPreferredNodeRuntime } from '../src/cli/runtime-node.js';
 import 'dotenv/config';
@@ -23,6 +23,9 @@ const commands = {
   'bus-read': () => import('../src/bus/cli.js').then(m => m.runBusReadCli(args)),
   'bus-wait': () => import('../src/bus/cli.js').then(m => m.runBusWaitCli(args)),
   'bus-hook': () => import('../src/bus/cli.js').then(m => m.runBusHookCli(args)),
+  'bus-bind': () => import('../src/bus/cli.js').then(m => m.runBusBindCli(args)),
+  'bus-unbind': () => import('../src/bus/cli.js').then(m => m.runBusUnbindCli(args)),
+  'bus-hook-current': () => import('../src/bus/cli.js').then(m => m.runBusHookCurrentCli(args)),
   'capture-x': () => import('../src/capture/x-bookmarks.js').then(m => {
     const bookmarksPath = args[0] || (process.env.HOME + '/knowledgebase/x_bookmarks.md');
     const vaultPath = process.env.OBSIDIAN_VAULT_PATH;
@@ -88,6 +91,9 @@ Commands:
   bus-read           Read messages using a stored per-reader cursor
   bus-wait           Long-poll a local message bus channel
   bus-hook           Emit hook-friendly digests for unread bus messages
+  bus-bind           Bind the current workspace to a workstream channel + reader
+  bus-unbind         Clear the current workspace binding for an agent
+  bus-hook-current   Resolve the current workspace binding and emit hook digests
   vault reindex      Reindex Obsidian vault
   classify           Auto-classify new clippings/inbox notes (--dry-run to preview)
   summarize          Add AI summaries to docs without them (--dry-run, --limit=N)

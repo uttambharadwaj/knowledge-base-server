@@ -110,6 +110,18 @@ That means hooks can say "new messages exist" without stealing the real `bus_rea
 
 See [`docs/bus-hooks.md`](./bus-hooks.md) for wiring examples.
 
+### Generic workspace binding
+
+The generalized local workflow is:
+
+1. bind the current workspace to a workstream:
+   - `bus-bind ws:pf-1886 --reader codex:implementer --agent codex`
+   - `bus-bind ws:pf-1886 --reader claude:architect --agent claude`
+2. wire host hooks once to `bus-hook-current`
+3. let `bus-hook-current` resolve channel + reader from the current workspace binding
+
+This is the replacement for proof-of-concept fixed-channel hook commands.
+
 ### Cursor pagination (primitives)
 
 - The `since` cursor survives retention trim. IDs are monotonic via SQLite `AUTOINCREMENT`, so even if the message at `since=N` was pruned, `id > N` still returns the current window correctly.

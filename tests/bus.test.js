@@ -370,6 +370,63 @@ describe('message bus service', () => {
     assert.strictEqual(hookJson.hookSpecificOutput.additionalContext, '');
   });
 
+  it('bus-hook-current resolves a workspace binding', async () => {
+    const home = makeBusHome();
+    const cwd = process.cwd();
+
+    await execFileAsync('node', [
+      'bin/bus-bind.js',
+      'ws:dynamic-binding',
+      '--reader',
+      'claude:architect',
+      '--agent',
+      'claude',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+
+    sendBusMessage({
+      channel: 'ws:dynamic-binding',
+      sender: 'codex:implementer',
+      kind: 'status',
+      message: 'hello from peer',
+    });
+
+    const hook = await execFileAsync('node', [
+      'bin/bus-hook-current.js',
+      '--agent',
+      'claude',
+      '--hook-event',
+      'UserPromptSubmit',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+      input: JSON.stringify({ cwd }),
+    });
+    const hookJson = JSON.parse(hook.stdout);
+    assert.match(hookJson.hookSpecificOutput.additionalContext, /ws:dynamic-binding/);
+    assert.match(hookJson.hookSpecificOutput.additionalContext, /hello from peer/);
+  });
+
+  it('bus-hook-current emits valid empty hook JSON when no binding exists', async () => {
+    const home = makeBusHome();
+    const hook = await execFileAsync('node', [
+      'bin/bus-hook-current.js',
+      '--agent',
+      'claude',
+      '--hook-event',
+      'SessionStart',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+      input: JSON.stringify({ cwd: process.cwd() }),
+    });
+    const hookJson = JSON.parse(hook.stdout);
+    assert.strictEqual(hookJson.additional_context, '');
+    assert.strictEqual(hookJson.hookSpecificOutput.additionalContext, '');
+  });
+
   it('emits in-process message notifications', async () => {
     makeBusHome();
 
