@@ -186,11 +186,22 @@ export async function runBusHookCli(args) {
 export async function runBusBindCli(args) {
   const reader = readFlag(args, '--reader');
   const agent = readFlag(args, '--agent');
+  const list = args.includes('--list');
   const positional = removeFlags(args, ['--reader', '--agent']);
   const [channel] = positional;
   const cwd = process.cwd();
 
-  if (!channel || !reader || !agent) {
+  if (!agent) {
+    console.error('Usage: bus-bind <channel> --reader <name> --agent <claude|codex> | bus-bind --list --agent <claude|codex>');
+    process.exit(1);
+  }
+
+  if (list) {
+    printJson(readBusBinding({ agent, cwd }) ?? { agent, cwd, subscriptions: [] });
+    return;
+  }
+
+  if (!channel || !reader) {
     console.error('Usage: bus-bind <channel> --reader <name> --agent <claude|codex>');
     process.exit(1);
   }
@@ -200,13 +211,14 @@ export async function runBusBindCli(args) {
 
 export async function runBusUnbindCli(args) {
   const agent = readFlag(args, '--agent');
+  const channel = readFlag(args, '--channel');
   const cwd = process.cwd();
   if (!agent) {
-    console.error('Usage: bus-unbind --agent <claude|codex>');
+    console.error('Usage: bus-unbind --agent <claude|codex> [--channel <channel>]');
     process.exit(1);
   }
-  clearBusBinding({ agent, cwd });
-  printJson({ ok: true, agent, cwd });
+  clearBusBinding({ agent, cwd, channel });
+  printJson({ ok: true, agent, cwd, channel: channel || null });
 }
 
 export async function runBusHookCurrentCli(args) {
@@ -239,14 +251,49 @@ export async function runBusHookCurrentCli(args) {
     return;
   }
 
-  await runBusHookCli([
-    binding.channel,
-    '--reader',
-    binding.reader,
-    '--hook-event',
-    hookEventName,
-    '--format',
-    format,
-    ...(dryRun ? ['--dry-run'] : []),
-  ]);
+  const notifications = binding.subscriptions.map(subscription => readBusNotifications({
+    channel: subscription.channel,
+    reader: subscription.reader,
+    limit: 5,
+    preview_chars: 80,
+  }));
+
+  if (!dryRun) {
+    notifications.forEach(notification => {
+      advanceBusNotifications({
+        channel: notification.channel,
+        reader: notification.reader,
+        to_id: notification.advanced_to,
+      });
+    });
+  }
+
+  if (format === 'json') {
+    printJson({
+      agent,
+      cwd,
+      binding,
+      notifications,
+      total_new: notifications.reduce((sum, notification) => sum + notification.total_new, 0),
+    });
+    return;
+  }
+
+  const digests = notifications
+    .map(notification => formatBusNotificationDigest(notification))
+    .filter(Boolean);
+  const digest = digests.join('\n\n');
+
+  if (format === 'text') {
+    if (digest) console.log(digest);
+    return;
+  }
+
+  printJson({
+    additional_context: digest,
+    hookSpecificOutput: {
+      hookEventName,
+      additionalContext: digest,
+    },
+  });
 }

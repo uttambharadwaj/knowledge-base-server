@@ -39,14 +39,58 @@ function readJson(path) {
   }
 }
 
+function normalizeSubscriptions(binding) {
+  if (!binding || typeof binding !== 'object') return [];
+  if (Array.isArray(binding.subscriptions)) {
+    return binding.subscriptions
+      .map(subscription => {
+        try {
+          return {
+            channel: requireText(subscription.channel, 'channel'),
+            reader: requireText(subscription.reader, 'reader'),
+          };
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  }
+  if (binding.channel && binding.reader) {
+    return [{
+      channel: requireText(binding.channel, 'channel'),
+      reader: requireText(binding.reader, 'reader'),
+    }];
+  }
+  return [];
+}
+
+function readBindingFile(agent, cwd) {
+  const binding = readJson(getBindingPath(agent, cwd));
+  if (!binding) return null;
+  const subscriptions = normalizeSubscriptions(binding);
+  if (subscriptions.length === 0) return null;
+  return {
+    agent: requireText(binding.agent || agent, 'agent'),
+    cwd: normalizeCwd(requireText(binding.cwd || cwd, 'cwd')),
+    subscriptions,
+    updated_at: binding.updated_at || null,
+  };
+}
+
 export function writeBusBinding({ agent, cwd, channel, reader }) {
   const normalizedAgent = requireText(agent, 'agent');
   const normalizedCwd = normalizeCwd(requireText(cwd, 'cwd'));
+  const nextSubscription = {
+    channel: requireText(channel, 'channel'),
+    reader: requireText(reader, 'reader'),
+  };
+  const existing = readBindingFile(normalizedAgent, normalizedCwd);
+  const subscriptions = existing?.subscriptions ?? [];
+  const remaining = subscriptions.filter(subscription => subscription.channel !== nextSubscription.channel);
   const binding = {
     agent: normalizedAgent,
     cwd: normalizedCwd,
-    channel: requireText(channel, 'channel'),
-    reader: requireText(reader, 'reader'),
+    subscriptions: [...remaining, nextSubscription],
     updated_at: new Date().toISOString(),
   };
   const path = getBindingPath(normalizedAgent, normalizedCwd);
@@ -59,13 +103,12 @@ export function readBusBinding({ agent, cwd }) {
   const normalizedAgent = requireText(agent, 'agent');
   let current = normalizeCwd(requireText(cwd, 'cwd'));
   while (current) {
-    const binding = readJson(getBindingPath(normalizedAgent, current));
+    const binding = readBindingFile(normalizedAgent, current);
     if (binding) {
       return {
         agent: normalizedAgent,
         cwd: current,
-        channel: requireText(binding.channel, 'channel'),
-        reader: requireText(binding.reader, 'reader'),
+        subscriptions: binding.subscriptions,
         updated_at: binding.updated_at || null,
       };
     }
@@ -76,7 +119,32 @@ export function readBusBinding({ agent, cwd }) {
   return null;
 }
 
-export function clearBusBinding({ agent, cwd }) {
-  const path = getBindingPath(agent, cwd);
-  if (existsSync(path)) rmSync(path, { force: true });
+export function clearBusBinding({ agent, cwd, channel }) {
+  const normalizedAgent = requireText(agent, 'agent');
+  const normalizedCwd = normalizeCwd(requireText(cwd, 'cwd'));
+  const path = getBindingPath(normalizedAgent, normalizedCwd);
+  if (!existsSync(path)) return;
+  if (!channel) {
+    rmSync(path, { force: true });
+    return;
+  }
+
+  const binding = readBindingFile(normalizedAgent, normalizedCwd);
+  if (!binding) {
+    rmSync(path, { force: true });
+    return;
+  }
+
+  const remaining = binding.subscriptions.filter(subscription => subscription.channel !== channel);
+  if (remaining.length === 0) {
+    rmSync(path, { force: true });
+    return;
+  }
+
+  writeFileSync(path, JSON.stringify({
+    agent: normalizedAgent,
+    cwd: normalizedCwd,
+    subscriptions: remaining,
+    updated_at: new Date().toISOString(),
+  }, null, 2) + '\n', 'utf8');
 }

@@ -91,8 +91,8 @@ Commands:
   bus-read           Read messages using a stored per-reader cursor
   bus-wait           Long-poll a local message bus channel
   bus-hook           Emit hook-friendly digests for unread bus messages
-  bus-bind           Bind the current workspace to a workstream channel + reader
-  bus-unbind         Clear the current workspace binding for an agent
+  bus-bind           Add/list workspace bus subscriptions for an agent
+  bus-unbind         Clear one or all workspace bus subscriptions for an agent
   bus-hook-current   Resolve the current workspace binding and emit hook digests
   vault reindex      Reindex Obsidian vault
   classify           Auto-classify new clippings/inbox notes (--dry-run to preview)

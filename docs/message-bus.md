@@ -114,13 +114,16 @@ See [`docs/bus-hooks.md`](./bus-hooks.md) for wiring examples.
 
 The generalized local workflow is:
 
-1. bind the current workspace to a workstream:
+1. bind the current workspace to one or more workstreams:
    - `bus-bind ws:pf-1886 --reader codex:implementer --agent codex`
+   - `bus-bind ws:pf-1887 --reader codex:implementer --agent codex`
    - `bus-bind ws:pf-1886 --reader claude:architect --agent claude`
 2. wire host hooks once to `bus-hook-current`
-3. let `bus-hook-current` resolve channel + reader from the current workspace binding
+3. let `bus-hook-current` resolve all channel + reader subscriptions from the current workspace binding file
 
 This is the replacement for proof-of-concept fixed-channel hook commands.
+
+Bindings are cwd-scoped with nearest-ancestor lookup, so a bind at repo root still applies when the session later runs from `src/` or another subdirectory.
 
 ### Cursor pagination (primitives)
 

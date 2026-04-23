@@ -1,10 +1,11 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { createHash } from 'crypto';
 import { closeBusDb } from '../src/bus/db.js';
 import {
   formatBusNotificationDigest,
@@ -447,6 +448,146 @@ describe('message bus service', () => {
     const hookJson = JSON.parse(hook.stdout);
     assert.match(hookJson.hookSpecificOutput.additionalContext, /ws:ancestor-walk/);
     assert.match(hookJson.hookSpecificOutput.additionalContext, /ancestor lookup works/);
+  });
+
+  it('bus-bind appends subscriptions and bus-hook-current aggregates them', async () => {
+    const home = makeBusHome();
+    const cwd = process.cwd();
+
+    await execFileAsync('node', [
+      'bin/bus-bind.js',
+      'ws:one',
+      '--reader',
+      'claude:architect',
+      '--agent',
+      'claude',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+
+    const secondBind = await execFileAsync('node', [
+      'bin/bus-bind.js',
+      'ws:two',
+      '--reader',
+      'claude:architect',
+      '--agent',
+      'claude',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    const bindingJson = JSON.parse(secondBind.stdout);
+    assert.deepStrictEqual(
+      bindingJson.subscriptions.map(subscription => subscription.channel),
+      ['ws:one', 'ws:two'],
+    );
+
+    sendBusMessage({ channel: 'ws:one', sender: 'codex:implementer', kind: 'status', message: 'first channel' });
+    sendBusMessage({ channel: 'ws:two', sender: 'codex:implementer', kind: 'status', message: 'second channel' });
+
+    const hook = await execFileAsync('node', [
+      'bin/bus-hook-current.js',
+      '--agent',
+      'claude',
+      '--hook-event',
+      'UserPromptSubmit',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+      input: JSON.stringify({ cwd }),
+    });
+    const hookJson = JSON.parse(hook.stdout);
+    assert.match(hookJson.hookSpecificOutput.additionalContext, /ws:one/);
+    assert.match(hookJson.hookSpecificOutput.additionalContext, /first channel/);
+    assert.match(hookJson.hookSpecificOutput.additionalContext, /ws:two/);
+    assert.match(hookJson.hookSpecificOutput.additionalContext, /second channel/);
+  });
+
+  it('bus-unbind can remove one channel while keeping other subscriptions', async () => {
+    const home = makeBusHome();
+    const cwd = process.cwd();
+
+    await execFileAsync('node', [
+      'bin/bus-bind.js',
+      'ws:keep',
+      '--reader',
+      'codex:implementer',
+      '--agent',
+      'codex',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    await execFileAsync('node', [
+      'bin/bus-bind.js',
+      'ws:drop',
+      '--reader',
+      'codex:implementer',
+      '--agent',
+      'codex',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+
+    await execFileAsync('node', [
+      'bin/bus-unbind.js',
+      '--agent',
+      'codex',
+      '--channel',
+      'ws:drop',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+
+    const binding = await execFileAsync('node', [
+      'bin/bus-bind.js',
+      '--list',
+      '--agent',
+      'codex',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    const bindingJson = JSON.parse(binding.stdout);
+    assert.deepStrictEqual(bindingJson.subscriptions, [
+      { channel: 'ws:keep', reader: 'codex:implementer' },
+    ]);
+  });
+
+  it('bus-hook-current reads legacy flat binding files', async () => {
+    const home = makeBusHome();
+    const cwd = process.cwd();
+    const normalizedCwd = cwd;
+    const hash = createHash('sha256').update(normalizedCwd).digest('hex');
+    const bindingsDir = join(home, 'bindings');
+    mkdirSync(bindingsDir, { recursive: true });
+    writeFileSync(join(bindingsDir, `claude-${hash}.json`), JSON.stringify({
+      agent: 'claude',
+      cwd: normalizedCwd,
+      channel: 'ws:legacy',
+      reader: 'claude:architect',
+      updated_at: new Date().toISOString(),
+    }, null, 2));
+
+    sendBusMessage({ channel: 'ws:legacy', sender: 'codex:implementer', kind: 'status', message: 'legacy still works' });
+
+    const hook = await execFileAsync('node', [
+      'bin/bus-hook-current.js',
+      '--agent',
+      'claude',
+      '--hook-event',
+      'UserPromptSubmit',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+      input: JSON.stringify({ cwd }),
+    });
+    const hookJson = JSON.parse(hook.stdout);
+    assert.match(hookJson.hookSpecificOutput.additionalContext, /ws:legacy/);
+    assert.match(hookJson.hookSpecificOutput.additionalContext, /legacy still works/);
   });
 
   it('bus-hook-current emits valid empty hook JSON when no binding exists', async () => {

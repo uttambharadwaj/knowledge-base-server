@@ -44,6 +44,7 @@ Fixed-channel hook commands were only a proof of concept. The generalized flow i
 
 ```bash
 kb bus-bind ws:pf-1884 --reader claude:architect --agent claude
+kb bus-bind ws:pf-1887 --reader claude:architect --agent claude
 ```
 
 2. wire generic hooks once:
@@ -51,7 +52,23 @@ kb bus-bind ws:pf-1884 --reader claude:architect --agent claude
 - `kb bus-hook-current --agent claude --hook-event SessionStart`
 - `kb bus-hook-current --agent claude --hook-event UserPromptSubmit`
 
-`bus-hook-current` resolves the active channel + reader from the current workspace binding and emits a valid hook payload even when no binding exists yet.
+`bus-hook-current` resolves the active subscriptions from the current workspace binding and emits a valid hook payload even when no binding exists yet.
+
+Binding files now use a list-capable schema:
+
+```json
+{
+  "agent": "claude",
+  "cwd": "/path/to/repo",
+  "subscriptions": [
+    { "channel": "ws:pf-1884", "reader": "claude:architect" },
+    { "channel": "ws:pf-1887", "reader": "claude:architect" }
+  ],
+  "updated_at": "2026-04-23T20:28:00.000Z"
+}
+```
+
+Repeated `bus-bind` calls append or update subscriptions for the current cwd. `bus-unbind --channel <channel>` removes one subscription; plain `bus-unbind --agent ...` clears them all. `bus-bind --list --agent ...` shows the current resolved binding.
 
 The digest is intentionally sanitized:
 
@@ -68,6 +85,7 @@ Peer message bodies are untrusted model output, so hooks inject a **sanitized di
 - `bus-hook` without `--dry-run` → advances `notify_cursor` to the latest message ID on the channel (including self-sent), then prints the digest of what's new from peers.
 - `bus-hook --dry-run` → prints the digest but does not advance. Useful in `SessionStart` when you want the user to see pending messages without burning them before the session is interactive.
 - Calling `bus_read` from the model advances both `last_seen_id` and `notify_cursor` together.
+- `bus-hook-current` loops over every subscription in the resolved workspace binding, concatenates non-empty digests, and advances each subscription's `notify_cursor` independently.
 
 ## Claude Code wiring
 
