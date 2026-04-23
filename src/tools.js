@@ -27,6 +27,7 @@ const ADMIN_ONLY_TOOLS = new Set([
   'kb_capture_youtube',
   'bus_send',
   'bus_inbox',
+  'bus_read',
   'bus_wait',
 ]);
 

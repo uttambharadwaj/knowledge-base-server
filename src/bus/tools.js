@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getBusInbox, sendBusMessage, waitForBusInbox } from './service.js';
+import { getBusInbox, readBusInbox, sendBusMessage, waitForBusInbox } from './service.js';
 
 function ok(payload) {
   return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
@@ -59,6 +59,26 @@ export function getBusToolDefinitions() {
       handler: async ({ channel, since, timeout_ms, limit }) => {
         try {
           return ok(await waitForBusInbox({ channel, since, timeout_ms, limit }));
+        } catch (error) {
+          return fail(error);
+        }
+      },
+    },
+
+    {
+      name: 'bus_read',
+      description: 'Read new messages for a named reader using a stored per-reader cursor. This is the recommended agent-facing read API: non-blocking by default, optional wait when explicitly requested.',
+      schema: {
+        channel: z.string().describe('Channel ID'),
+        reader: z.string().describe('Stable reader identity (e.g. claude:architect, codex:implementer)'),
+        wait: z.boolean().optional().default(false).describe('Wait for new messages before returning'),
+        timeout_ms: z.number().optional().default(30000).describe('Maximum wait time when wait=true (max 300000)'),
+        limit: z.number().optional().default(50).describe('Maximum number of messages to return'),
+        peek: z.boolean().optional().default(false).describe('Inspect messages without advancing the stored cursor'),
+      },
+      handler: async ({ channel, reader, wait, timeout_ms, limit, peek }) => {
+        try {
+          return ok(await readBusInbox({ channel, reader, wait, timeout_ms, limit, peek }));
         } catch (error) {
           return fail(error);
         }

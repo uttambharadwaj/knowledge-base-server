@@ -42,6 +42,32 @@ function normalizeSince(since) {
   return Math.floor(value);
 }
 
+function normalizeTimeout(timeout_ms) {
+  return clampLimit(timeout_ms, 30000, 300000);
+}
+
+function readReaderCursor(reader, channel) {
+  const row = getBusDb().prepare(`
+    SELECT last_seen_id
+    FROM bus_readers
+    WHERE reader = ? AND channel = ?
+  `).get(reader, channel);
+  return normalizeSince(row?.last_seen_id ?? 0);
+}
+
+function writeReaderCursor(reader, channel, lastSeenId) {
+  getBusDb().prepare(`
+    INSERT INTO bus_readers (reader, channel, last_seen_id, updated_at)
+    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(reader, channel) DO UPDATE SET
+      last_seen_id = CASE
+        WHEN excluded.last_seen_id > bus_readers.last_seen_id THEN excluded.last_seen_id
+        ELSE bus_readers.last_seen_id
+      END,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(reader, channel, normalizeSince(lastSeenId));
+}
+
 function emitBusMessage(message) {
   for (const listener of busListeners) {
     listener(message);
@@ -129,7 +155,7 @@ export function getBusInbox({ channel, since = 0, limit = 50 }) {
 export async function waitForBusInbox({ channel, since = 0, timeout_ms = 30000, limit = 50 }) {
   const cleanChannel = requireText(channel, 'channel');
   const cursor = normalizeSince(since);
-  const timeout = clampLimit(timeout_ms, 30000, 300000);
+  const timeout = normalizeTimeout(timeout_ms);
   const deadline = Date.now() + timeout;
 
   while (Date.now() <= deadline) {
@@ -148,6 +174,29 @@ export async function waitForBusInbox({ channel, since = 0, timeout_ms = 30000, 
     next_since: cursor,
     latest_id: latest.latest_id,
     timed_out: true,
+  };
+}
+
+export async function readBusInbox({ channel, reader, limit = 50, wait = false, timeout_ms = 30000, peek = false }) {
+  const cleanChannel = requireText(channel, 'channel');
+  const cleanReader = requireText(reader, 'reader');
+  const shouldWait = wait === true || wait === 'true';
+  const shouldPeek = peek === true || peek === 'true';
+  const cursor = readReaderCursor(cleanReader, cleanChannel);
+
+  const inbox = shouldWait
+    ? await waitForBusInbox({ channel: cleanChannel, since: cursor, timeout_ms, limit })
+    : getBusInbox({ channel: cleanChannel, since: cursor, limit });
+
+  if (!shouldPeek && inbox.count > 0) {
+    writeReaderCursor(cleanReader, cleanChannel, inbox.next_since);
+  }
+
+  return {
+    reader: cleanReader,
+    ...inbox,
+    cursor: cursor,
+    advanced: shouldPeek ? false : inbox.count > 0,
   };
 }
 

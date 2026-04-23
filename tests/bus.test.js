@@ -6,7 +6,7 @@ import { join } from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { closeBusDb } from '../src/bus/db.js';
-import { getBusInbox, onBusMessage, sendBusMessage, waitForBusInbox } from '../src/bus/service.js';
+import { getBusInbox, onBusMessage, readBusInbox, sendBusMessage, waitForBusInbox } from '../src/bus/service.js';
 import { diffBusChannelUris } from '../src/bus/notifier.js';
 
 const execFileAsync = promisify(execFile);
@@ -74,6 +74,43 @@ describe('message bus service', () => {
     assert.strictEqual(timedOut.count, 0);
   });
 
+  it('reads messages using a stored per-reader cursor', async () => {
+    makeBusHome();
+
+    sendBusMessage({ channel: 'ws:pf-1884', sender: 'claude:architect', message: 'one' });
+    sendBusMessage({ channel: 'ws:pf-1884', sender: 'codex:implementer', message: 'two' });
+
+    const first = await readBusInbox({ channel: 'ws:pf-1884', reader: 'codex:implementer' });
+    assert.strictEqual(first.count, 2);
+    assert.strictEqual(first.cursor, 0);
+    assert.strictEqual(first.advanced, true);
+    assert.deepStrictEqual(first.messages.map(msg => msg.body), ['one', 'two']);
+
+    const empty = await readBusInbox({ channel: 'ws:pf-1884', reader: 'codex:implementer' });
+    assert.strictEqual(empty.count, 0);
+    assert.strictEqual(empty.cursor, first.next_since);
+    assert.strictEqual(empty.advanced, false);
+
+    sendBusMessage({ channel: 'ws:pf-1884', sender: 'claude:architect', message: 'three' });
+    const next = await readBusInbox({ channel: 'ws:pf-1884', reader: 'codex:implementer' });
+    assert.strictEqual(next.count, 1);
+    assert.strictEqual(next.messages[0].body, 'three');
+  });
+
+  it('supports peek without advancing the reader cursor', async () => {
+    makeBusHome();
+
+    sendBusMessage({ channel: 'ws:peek-test', sender: 'claude:architect', message: 'hello' });
+
+    const peeked = await readBusInbox({ channel: 'ws:peek-test', reader: 'claude:architect', peek: true });
+    assert.strictEqual(peeked.count, 1);
+    assert.strictEqual(peeked.advanced, false);
+
+    const reread = await readBusInbox({ channel: 'ws:peek-test', reader: 'claude:architect' });
+    assert.strictEqual(reread.count, 1);
+    assert.strictEqual(reread.advanced, true);
+  });
+
   it('retains only the latest N messages per channel', () => {
     makeBusHome();
     process.env.KB_BUS_RETENTION_MESSAGES = '2';
@@ -107,6 +144,46 @@ describe('message bus service', () => {
     assert.strictEqual(inbox.count, 1);
     assert.strictEqual(inbox.messages[0].sender, 'codex');
     assert.strictEqual(inbox.messages[0].kind, 'result');
+  });
+
+  it('CLI reader tracks cursor by reader identity', async () => {
+    const home = makeBusHome();
+
+    await execFileAsync('node', [
+      'bin/bus-send.js',
+      'ws:cli-read',
+      'report ready',
+      '--sender',
+      'codex',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+
+    const first = await execFileAsync('node', [
+      'bin/bus-read.js',
+      'ws:cli-read',
+      '--reader',
+      'claude:architect',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    const firstJson = JSON.parse(first.stdout);
+    assert.strictEqual(firstJson.count, 1);
+    assert.strictEqual(firstJson.messages[0].body, 'report ready');
+
+    const second = await execFileAsync('node', [
+      'bin/bus-read.js',
+      'ws:cli-read',
+      '--reader',
+      'claude:architect',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    const secondJson = JSON.parse(second.stdout);
+    assert.strictEqual(secondJson.count, 0);
   });
 
   it('emits in-process message notifications', async () => {

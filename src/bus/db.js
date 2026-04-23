@@ -21,6 +21,17 @@ function initSchema(database) {
 
     CREATE INDEX IF NOT EXISTS idx_bus_messages_created_at
       ON bus_messages(created_at);
+
+    CREATE TABLE IF NOT EXISTS bus_readers (
+      reader TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      last_seen_id INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (reader, channel)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_bus_readers_channel
+      ON bus_readers(channel);
   `);
 }
 

@@ -1,4 +1,4 @@
-import { getBusInbox, sendBusMessage, waitForBusInbox } from './service.js';
+import { getBusInbox, readBusInbox, sendBusMessage, waitForBusInbox } from './service.js';
 
 function readFlag(args, name, fallback = undefined) {
   const index = args.findIndex(arg => arg === name || arg.startsWith(`${name}=`));
@@ -69,4 +69,40 @@ export async function runBusWaitCli(args) {
   }
 
   printJson(await waitForBusInbox({ channel, since: Number(since), timeout_ms: Number(timeout_ms), limit: Number(limit) }));
+}
+
+export async function runBusReadCli(args) {
+  const reader = readFlag(args, '--reader');
+  const limit = readFlag(args, '--limit', '50');
+  const timeout_ms = readFlag(args, '--timeout-ms', '30000');
+  const wait = args.includes('--wait');
+  const peek = args.includes('--peek');
+  const positional = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const current = args[i];
+    if (current === '--wait' || current === '--peek') continue;
+    const flagWithValue = ['--reader', '--limit', '--timeout-ms'].find(
+      name => current === name || current.startsWith(`${name}=`)
+    );
+    if (flagWithValue) {
+      if (current === flagWithValue) i += 1;
+      continue;
+    }
+    positional.push(current);
+  }
+  const [channel] = positional;
+
+  if (!channel || !reader) {
+    console.error('Usage: bus-read <channel> --reader <name> [--wait] [--timeout-ms <ms>] [--limit <n>] [--peek]');
+    process.exit(1);
+  }
+
+  printJson(await readBusInbox({
+    channel,
+    reader,
+    wait,
+    timeout_ms: Number(timeout_ms),
+    limit: Number(limit),
+    peek,
+  }));
 }

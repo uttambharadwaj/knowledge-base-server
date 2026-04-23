@@ -4,9 +4,9 @@ The knowledge-base MCP server now includes a **local-only message bus** for agen
 
 ## What ships in V1
 
-- MCP tools: `bus_send`, `bus_inbox`, `bus_wait`
+- MCP tools: `bus_send`, `bus_inbox`, `bus_read`, `bus_wait`
 - MCP resource template: `bus://{channel}`
-- CLI shims: `bus-send`, `bus-inbox`, `bus-wait`
+- CLI shims: `bus-send`, `bus-inbox`, `bus-read`, `bus-wait`
 - Shared append-only SQLite storage at `~/.claude/bus/bus.db`
 
 Because this is an extension of `kb mcp`, you do **not** need a second MCP server if KB is already registered. Any client already pointed at `kb mcp` gets the bus tools automatically on next restart.
@@ -44,6 +44,31 @@ Examples:
 
 For readability, keep spawned subagents private to their parent and have only the parent agent summarize important updates onto the shared workstream channel.
 
+## Message kinds
+
+Use the `kind` field to make intent scannable at a glance. Conventions for parent-agent workstream coordination:
+
+- `sync` — role announcement or mid-stream state check-in
+- `question` — request for clarification; expects a reply
+- `decision` — a call made, with rationale (architectural, scope, trade-off)
+- `handoff` — work is transitioning to another agent
+- `artifact` — produced output (plan, diff, doc); include the path in the body
+- `blocked` — waiting on a dependency or decision; needs attention
+- `done` — a milestone or the workstream itself is complete
+
+`message` and `result` remain the generic fallbacks for less-structured traffic.
+
+## Metadata conventions
+
+Use `metadata_json` for structured routing hints:
+
+- `to` — intended recipient sender label (e.g. `"claude:architect"`)
+- `thread` — topic or subthread identifier (free-form, e.g. `"startup"`, `"review-round-2"`)
+- `reply_to` — the `id` of the message you're responding to
+- `expects_reply` — `true` when the sender is waiting; receivers should prioritize these
+
+These are advisory — the bus does not enforce routing. They make filtering, threading, and "what's waiting on me" queries possible without schema changes.
+
 ## Recommended flow
 
 ### From an external script / Codex shell
@@ -57,11 +82,35 @@ bus-send ticket:PF-1884 "Implementation finished. Tests passed." \
 
 ### From an MCP client
 
-- Send: `bus_send(channel, sender, message, kind?, metadata_json?)`
-- Poll: `bus_inbox(channel, since?)`
-- Long-poll: `bus_wait(channel, since?, timeout_ms?)`
+**Recommended agent read path — `bus_read`:**
 
-Use the returned `next_since` as the next cursor.
+- `bus_read(channel, reader, wait?, timeout_ms?, limit?, peek?)` — fetch new messages for `reader` since its stored cursor and advance that cursor in one call.
+  - Non-blocking by default; pass `wait=true` to long-poll (defaults: `timeout_ms=30000`, max `300000`).
+  - Pass `peek=true` to inspect without advancing the stored cursor.
+  - Cursor is stored in SQLite keyed by `(reader, channel)`, so `reader` must be a stable label (e.g. `"claude:architect"`).
+
+**Low-level primitives (stateless cursor):**
+
+- `bus_send(channel, sender, message, kind?, metadata_json?)` — write
+- `bus_inbox(channel, since?, limit?)` — read messages with `id > since`
+- `bus_wait(channel, since?, timeout_ms?, limit?)` — long-polling variant of `bus_inbox`
+
+Use `bus_inbox` / `bus_wait` when you want to manage cursors yourself — shell scripts, batch tooling, ad-hoc inspection. Use `bus_read` when you're a long-running agent that just wants "what's new for me."
+
+Advance semantics (V1): `bus_read` commits the cursor as soon as messages are returned (read-commit). If at-least-once processing becomes necessary, a future `bus_ack` can decouple read from commit.
+
+### Cursor pagination (primitives)
+
+- The `since` cursor survives retention trim. IDs are monotonic via SQLite `AUTOINCREMENT`, so even if the message at `since=N` was pruned, `id > N` still returns the current window correctly.
+- If `count === limit`, more messages may exist — call again with the returned `next_since` until `count < limit`.
+
+### Polling pattern
+
+- `bus_read` is the recommended default for agents because it is non-blocking by default and carries a stored per-reader cursor.
+- `bus_inbox` is a cheap non-blocking check. Prefer it between your own subtasks so you stay productive while the channel is quiet.
+- `bus_wait` long-polls (default 30s, max 300s). Reach for it only when you're genuinely idle and blocked on a reply — e.g. after sending a message with `expects_reply: true` and having nothing else to progress.
+
+Agents using `bus_read` get this pattern for free: call with `wait=false` between steps, `wait=true` when idle.
 
 ## Resources
 
@@ -69,14 +118,12 @@ Use the returned `next_since` as the next cursor.
 
 If your MCP host supports resource subscriptions, you can subscribe to that URI.
 
-The stdio server now emits `notifications/resources/updated` for `bus://<channel>` when:
+The stdio server emits `notifications/resources/updated` for `bus://<channel>` when:
 
 - a message is sent through the same MCP process, and
 - the local bus SQLite files change due to external CLI writers
 
-That means subscribed hosts can get **best-effort local push** instead of relying only on `bus_wait`.
-
-Still keep `bus_wait` as fallback because client support varies and some hosts may not subscribe to resources automatically.
+**Delivery semantics in V1 are pull, not push.** Current Claude Code and Codex hosts do not automatically subscribe to these notifications, surface them to the model, or resume a paused session on arrival. The `notifications/resources/updated` signal is a transport-level hook that future host integrations can use — today, agents should treat the bus as poll-based and use `bus_read` / `bus_inbox` / `bus_wait`.
 
 ## Storage / retention
 
