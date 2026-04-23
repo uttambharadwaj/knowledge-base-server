@@ -46,26 +46,45 @@ function normalizeTimeout(timeout_ms) {
   return clampLimit(timeout_ms, 30000, 300000);
 }
 
-function readReaderCursor(reader, channel) {
+function readReaderState(reader, channel) {
   const row = getBusDb().prepare(`
-    SELECT last_seen_id
+    SELECT last_seen_id, notify_cursor
     FROM bus_readers
     WHERE reader = ? AND channel = ?
   `).get(reader, channel);
-  return normalizeSince(row?.last_seen_id ?? 0);
+  const lastSeenId = normalizeSince(row?.last_seen_id ?? 0);
+  const notifyCursor = Math.max(lastSeenId, normalizeSince(row?.notify_cursor ?? 0));
+  return { last_seen_id: lastSeenId, notify_cursor: notifyCursor };
 }
 
 function writeReaderCursor(reader, channel, lastSeenId) {
   getBusDb().prepare(`
-    INSERT INTO bus_readers (reader, channel, last_seen_id, updated_at)
-    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    INSERT INTO bus_readers (reader, channel, last_seen_id, notify_cursor, updated_at)
+    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(reader, channel) DO UPDATE SET
       last_seen_id = CASE
         WHEN excluded.last_seen_id > bus_readers.last_seen_id THEN excluded.last_seen_id
         ELSE bus_readers.last_seen_id
       END,
+      notify_cursor = CASE
+        WHEN excluded.notify_cursor > bus_readers.notify_cursor THEN excluded.notify_cursor
+        ELSE bus_readers.notify_cursor
+      END,
       updated_at = CURRENT_TIMESTAMP
-  `).run(reader, channel, normalizeSince(lastSeenId));
+  `).run(reader, channel, normalizeSince(lastSeenId), normalizeSince(lastSeenId));
+}
+
+function writeNotifyCursor(reader, channel, notifyCursor) {
+  getBusDb().prepare(`
+    INSERT INTO bus_readers (reader, channel, last_seen_id, notify_cursor, updated_at)
+    VALUES (?, ?, 0, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(reader, channel) DO UPDATE SET
+      notify_cursor = CASE
+        WHEN excluded.notify_cursor > bus_readers.notify_cursor THEN excluded.notify_cursor
+        ELSE bus_readers.notify_cursor
+      END,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(reader, channel, normalizeSince(notifyCursor));
 }
 
 function emitBusMessage(message) {
@@ -182,7 +201,7 @@ export async function readBusInbox({ channel, reader, limit = 50, wait = false, 
   const cleanReader = requireText(reader, 'reader');
   const shouldWait = wait === true || wait === 'true';
   const shouldPeek = peek === true || peek === 'true';
-  const cursor = readReaderCursor(cleanReader, cleanChannel);
+  const { last_seen_id: cursor, notify_cursor } = readReaderState(cleanReader, cleanChannel);
 
   const inbox = shouldWait
     ? await waitForBusInbox({ channel: cleanChannel, since: cursor, timeout_ms, limit })
@@ -195,9 +214,104 @@ export async function readBusInbox({ channel, reader, limit = 50, wait = false, 
   return {
     reader: cleanReader,
     ...inbox,
-    cursor: cursor,
+    cursor,
+    notify_cursor: shouldPeek ? notify_cursor : Math.max(notify_cursor, inbox.next_since),
     advanced: shouldPeek ? false : inbox.count > 0,
   };
+}
+
+function readNotificationRows(channel, since, limit) {
+  const db = getBusDb();
+  const rows = db.prepare(`
+    SELECT id, channel, sender, kind, body, metadata_json, created_at
+    FROM bus_messages
+    WHERE channel = ? AND id > ?
+    ORDER BY id ASC
+    LIMIT ?
+  `).all(channel, since, limit);
+  const stats = db.prepare(`
+    SELECT COUNT(*) AS total_new, MAX(id) AS latest_id
+    FROM bus_messages
+    WHERE channel = ? AND id > ?
+  `).get(channel, since);
+  return {
+    rows,
+    total_new: Number(stats?.total_new ?? 0),
+    latest_id: normalizeSince(stats?.latest_id ?? since),
+  };
+}
+
+function sanitizeDigestText(value) {
+  return String(value ?? '')
+    .replace(/[<>\`]/g, '')
+    .replace(/[\x00-\x1F\x7F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sanitizePreview(body, maxChars = 80) {
+  const firstLine = String(body ?? '').split(/\r?\n/, 1)[0] ?? '';
+  const normalized = sanitizeDigestText(firstLine);
+
+  if (!normalized) return '(no preview)';
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
+export function readBusNotifications({ channel, reader, limit = 5, preview_chars = 80 }) {
+  const cleanChannel = requireText(channel, 'channel');
+  const cleanReader = requireText(reader, 'reader');
+  const pageSize = clampLimit(limit, 5, 20);
+  const previewChars = clampLimit(preview_chars, 80, 240);
+  const { last_seen_id, notify_cursor } = readReaderState(cleanReader, cleanChannel);
+  const startCursor = Math.max(last_seen_id, notify_cursor);
+  const { rows, total_new, latest_id } = readNotificationRows(cleanChannel, startCursor, pageSize);
+
+  return {
+    reader: cleanReader,
+    channel: cleanChannel,
+    last_seen_id,
+    notify_cursor,
+    total_new,
+    latest_id,
+    returned_count: rows.length,
+    advanced_to: total_new > 0 ? latest_id : startCursor,
+    messages: rows.map(row => ({
+      id: row.id,
+      sender: row.sender,
+      kind: row.kind,
+      preview: sanitizePreview(row.body, previewChars),
+    })),
+  };
+}
+
+export function advanceBusNotifications({ channel, reader, to_id }) {
+  const cleanChannel = requireText(channel, 'channel');
+  const cleanReader = requireText(reader, 'reader');
+  const cursor = normalizeSince(to_id);
+  writeNotifyCursor(cleanReader, cleanChannel, cursor);
+  const state = readReaderState(cleanReader, cleanChannel);
+  return {
+    reader: cleanReader,
+    channel: cleanChannel,
+    notify_cursor: state.notify_cursor,
+    last_seen_id: state.last_seen_id,
+  };
+}
+
+export function formatBusNotificationDigest(notificationState) {
+  if (!notificationState || notificationState.total_new === 0) return '';
+
+  const noun = notificationState.total_new === 1 ? 'message' : 'messages';
+  const lines = [`[bus] ${sanitizeDigestText(notificationState.channel)} — ${notificationState.total_new} new ${noun}:`];
+  for (const message of notificationState.messages) {
+    lines.push(`  • #${message.id} ${sanitizeDigestText(message.sender)} (${sanitizeDigestText(message.kind)}) — "${message.preview}"`);
+  }
+  if (notificationState.total_new > notificationState.messages.length) {
+    lines.push(`  • …and ${notificationState.total_new - notificationState.messages.length} more`);
+  }
+  lines.push(`Run bus_read ${sanitizeDigestText(notificationState.channel)} --reader ${sanitizeDigestText(notificationState.reader)} to consume.`);
+  return lines.join('\n');
 }
 
 export function readBusChannel(channel, limit = getBusResourceLimit()) {

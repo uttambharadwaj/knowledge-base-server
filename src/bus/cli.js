@@ -1,4 +1,12 @@
-import { getBusInbox, readBusInbox, sendBusMessage, waitForBusInbox } from './service.js';
+import {
+  advanceBusNotifications,
+  formatBusNotificationDigest,
+  getBusInbox,
+  readBusInbox,
+  readBusNotifications,
+  sendBusMessage,
+  waitForBusInbox,
+} from './service.js';
 
 function readFlag(args, name, fallback = undefined) {
   const index = args.findIndex(arg => arg === name || arg.startsWith(`${name}=`));
@@ -105,4 +113,56 @@ export async function runBusReadCli(args) {
     limit: Number(limit),
     peek,
   }));
+}
+
+export async function runBusHookCli(args) {
+  const reader = readFlag(args, '--reader');
+  const limit = readFlag(args, '--limit', '5');
+  const preview_chars = readFlag(args, '--preview-chars', '80');
+  const format = readFlag(args, '--format', 'hook');
+  const hookEventName = readFlag(args, '--hook-event', 'UserPromptSubmit');
+  const dryRun = args.includes('--dry-run');
+  const positional = removeFlags(args, ['--reader', '--limit', '--preview-chars', '--format', '--hook-event']);
+  const filtered = positional.filter(arg => arg !== '--dry-run');
+  const [channel] = filtered;
+
+  if (!channel || !reader) {
+    console.error('Usage: bus-hook <channel> --reader <name> [--format hook|json|text] [--limit <n>] [--preview-chars <n>] [--hook-event <name>] [--dry-run]');
+    process.exit(1);
+  }
+
+  const notifications = readBusNotifications({
+    channel,
+    reader,
+    limit: Number(limit),
+    preview_chars: Number(preview_chars),
+  });
+
+  if (!dryRun && notifications.total_new > 0) {
+    advanceBusNotifications({ channel, reader, to_id: notifications.advanced_to });
+  }
+
+  if (format === 'json') {
+    printJson(notifications);
+    return;
+  }
+
+  const digest = formatBusNotificationDigest(notifications);
+  if (format === 'text') {
+    if (digest) console.log(digest);
+    return;
+  }
+
+  if (!digest) {
+    printJson({});
+    return;
+  }
+
+  printJson({
+    additional_context: digest,
+    hookSpecificOutput: {
+      hookEventName,
+      additionalContext: digest,
+    },
+  });
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // bin/kb.js — CLI entry point
-// Commands: start, stop, mcp, register, ingest <path>, search <query>, status, setup, bus-send, bus-inbox, bus-read, bus-wait
+// Commands: start, stop, mcp, register, ingest <path>, search <query>, status, setup, bus-send, bus-inbox, bus-read, bus-wait, bus-hook
 
 import { lockPreferredNodeRuntime } from '../src/cli/runtime-node.js';
 import 'dotenv/config';
@@ -22,6 +22,7 @@ const commands = {
   'bus-inbox': () => import('../src/bus/cli.js').then(m => m.runBusInboxCli(args)),
   'bus-read': () => import('../src/bus/cli.js').then(m => m.runBusReadCli(args)),
   'bus-wait': () => import('../src/bus/cli.js').then(m => m.runBusWaitCli(args)),
+  'bus-hook': () => import('../src/bus/cli.js').then(m => m.runBusHookCli(args)),
   'capture-x': () => import('../src/capture/x-bookmarks.js').then(m => {
     const bookmarksPath = args[0] || (process.env.HOME + '/knowledgebase/x_bookmarks.md');
     const vaultPath = process.env.OBSIDIAN_VAULT_PATH;
@@ -86,6 +87,7 @@ Commands:
   bus-inbox          Read messages from a local message bus channel
   bus-read           Read messages using a stored per-reader cursor
   bus-wait           Long-poll a local message bus channel
+  bus-hook           Emit hook-friendly digests for unread bus messages
   vault reindex      Reindex Obsidian vault
   classify           Auto-classify new clippings/inbox notes (--dry-run to preview)
   summarize          Add AI summaries to docs without them (--dry-run, --limit=N)

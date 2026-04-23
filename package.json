@@ -8,7 +8,8 @@
     "bus-send": "./bin/bus-send.js",
     "bus-inbox": "./bin/bus-inbox.js",
     "bus-read": "./bin/bus-read.js",
-    "bus-wait": "./bin/bus-wait.js"
+    "bus-wait": "./bin/bus-wait.js",
+    "bus-hook": "./bin/bus-hook.js"
   },
   "main": "./src/index.js",
   "engines": {

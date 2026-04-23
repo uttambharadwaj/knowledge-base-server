@@ -26,6 +26,7 @@ function initSchema(database) {
       reader TEXT NOT NULL,
       channel TEXT NOT NULL,
       last_seen_id INTEGER NOT NULL DEFAULT 0,
+      notify_cursor INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (reader, channel)
     );
@@ -33,6 +34,20 @@ function initSchema(database) {
     CREATE INDEX IF NOT EXISTS idx_bus_readers_channel
       ON bus_readers(channel);
   `);
+
+  const columns = database.prepare(`PRAGMA table_info(bus_readers)`).all();
+  if (!columns.some(column => column.name === 'notify_cursor')) {
+    database.exec(`
+      ALTER TABLE bus_readers
+      ADD COLUMN notify_cursor INTEGER NOT NULL DEFAULT 0;
+
+      UPDATE bus_readers
+      SET notify_cursor = CASE
+        WHEN last_seen_id > COALESCE(notify_cursor, 0) THEN last_seen_id
+        ELSE COALESCE(notify_cursor, 0)
+      END;
+    `);
+  }
 }
 
 export function getBusDb() {

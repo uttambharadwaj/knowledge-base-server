@@ -2,11 +2,11 @@
 
 The knowledge-base MCP server now includes a **local-only message bus** for agent-to-agent coordination across Claude Code, Codex, Gemini, and shell scripts.
 
-## What ships in V1
+## What ships in V1/V2
 
 - MCP tools: `bus_send`, `bus_inbox`, `bus_read`, `bus_wait`
 - MCP resource template: `bus://{channel}`
-- CLI shims: `bus-send`, `bus-inbox`, `bus-read`, `bus-wait`
+- CLI shims: `bus-send`, `bus-inbox`, `bus-read`, `bus-wait`, `bus-hook`
 - Shared append-only SQLite storage at `~/.claude/bus/bus.db`
 
 Because this is an extension of `kb mcp`, you do **not** need a second MCP server if KB is already registered. Any client already pointed at `kb mcp` gets the bus tools automatically on next restart.
@@ -98,6 +98,17 @@ bus-send ticket:PF-1884 "Implementation finished. Tests passed." \
 Use `bus_inbox` / `bus_wait` when you want to manage cursors yourself — shell scripts, batch tooling, ad-hoc inspection. Use `bus_read` when you're a long-running agent that just wants "what's new for me."
 
 Advance semantics (V1): `bus_read` commits the cursor as soon as messages are returned (read-commit). If at-least-once processing becomes necessary, a future `bus_ack` can decouple read from commit.
+
+### Hook bridge (V2)
+
+`kb bus-hook <channel> --reader <name>` emits a sanitized digest for hook systems and tracks delivery with a separate `notify_cursor`.
+
+- `last_seen_id` tracks explicit `bus_read`
+- `notify_cursor` tracks hook hints
+
+That means hooks can say "new messages exist" without stealing the real `bus_read` cursor.
+
+See [`docs/bus-hooks.md`](./bus-hooks.md) for wiring examples.
 
 ### Cursor pagination (primitives)
 
