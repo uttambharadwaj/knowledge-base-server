@@ -153,11 +153,6 @@ export async function runBusHookCli(args) {
     return;
   }
 
-  if (!digest) {
-    printJson({});
-    return;
-  }
-
   printJson({
     additional_context: digest,
     hookSpecificOutput: {

@@ -350,6 +350,26 @@ describe('message bus service', () => {
     assert.strictEqual(secondHookJson.total_new, 0);
   });
 
+  it('CLI hook emits valid hook JSON even when there is no digest', async () => {
+    const home = makeBusHome();
+
+    const hook = await execFileAsync('node', [
+      'bin/bus-hook.js',
+      'ws:empty-hook',
+      '--reader',
+      'claude:architect',
+      '--hook-event',
+      'SessionStart',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    const hookJson = JSON.parse(hook.stdout);
+    assert.strictEqual(hookJson.additional_context, '');
+    assert.strictEqual(hookJson.hookSpecificOutput.hookEventName, 'SessionStart');
+    assert.strictEqual(hookJson.hookSpecificOutput.additionalContext, '');
+  });
+
   it('emits in-process message notifications', async () => {
     makeBusHome();
 
