@@ -15,12 +15,34 @@ Run `kb register` to update local Claude/Codex/Gemini MCP configs in one shot, t
 
 ## Channel naming
 
-Use free-form channel IDs with stable prefixes:
+Use free-form channel IDs with stable prefixes.
+
+For parent-agent collaboration on a single workstream, prefer:
+
+- `ws:pf-1884`
+- `ws:auth-m2`
+- `ws:browser-profile-setup`
+
+Other useful patterns:
 
 - `ticket:PF-1884`
 - `session:3d74f5b1`
 - `swarm:frontend-refactor`
 - `deploy:eva-sandbox`
+
+Recommended sender identities for cross-model parent agents:
+
+- `claude:<role>`
+- `codex:<role>`
+- `gemini:<role>`
+
+Examples:
+
+- `claude:architect`
+- `codex:implementer`
+- `gemini:reviewer`
+
+For readability, keep spawned subagents private to their parent and have only the parent agent summarize important updates onto the shared workstream channel.
 
 ## Recommended flow
 
