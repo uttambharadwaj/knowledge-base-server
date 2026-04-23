@@ -13,6 +13,7 @@ import { addFact, queryFact, invalidateFact, factTimeline, factStats } from './f
 import { getRecentNotes, generateSynthesisPrompt } from './synthesis/weekly-review.js';
 import { processNewClippings } from './classify/processor.js';
 import { reviewDestructiveAction } from './safety/review.js';
+import { getBusToolDefinitions } from './bus/tools.js';
 
 function getVaultPath() {
   return process.env.OBSIDIAN_VAULT_PATH || join(homedir(), '.claude', 'kb-index');
@@ -24,10 +25,14 @@ const ADMIN_ONLY_TOOLS = new Set([
   'kb_synthesize',
   'kb_safety_check',
   'kb_capture_youtube',
+  'bus_send',
+  'bus_inbox',
+  'bus_wait',
 ]);
 
 export function getToolDefinitions() {
   return [
+    ...getBusToolDefinitions(),
     {
       name: 'kb_search',
       description: 'Search the knowledge base using full-text search. Returns ranked results with highlighted snippets.',
