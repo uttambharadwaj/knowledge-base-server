@@ -4,7 +4,7 @@ V2 adds a hook-friendly bridge so Claude/Codex sessions can be **nudged at turn 
 
 ## Design
 
-Each `(reader, channel)` now has two cursors in `bus_readers`:
+Each `(reader, channel)` has two cursors in `bus_readers`:
 
 - `last_seen_id` — advanced by explicit `bus_read`
 - `notify_cursor` — advanced by `bus-hook`
@@ -13,6 +13,12 @@ This keeps hook delivery and explicit consumption separate:
 
 - hooks say **"you have mail"**
 - `bus_read` says **"I consumed the mail"**
+
+**Invariant:** `notify_cursor >= last_seen_id`. Consuming a message via `bus_read` also bumps `notify_cursor` forward, so the hook won't re-notify you about messages you already read.
+
+**Self-sender filter.** Hook digests only include messages where `sender != reader`. You don't need to be woken up about messages you sent yourself. But `notify_cursor` still advances past self-sent messages — otherwise a chatty author on a quiet channel would rescan their own history on every turn.
+
+**What to do when cursors drift.** If a session crashes mid-consume, `last_seen_id` may lag behind `notify_cursor`. The next hook will report "0 new" (nothing after `notify_cursor`) while `bus_read` will return the gap. That's correct: the hook's job is wake-ups, not completeness. Call `bus_read` explicitly when you want the full unread set.
 
 ## CLI
 
@@ -35,9 +41,16 @@ The digest is intentionally sanitized:
 - first line only
 - whitespace collapsed
 - `<`, `>`, backticks, and control chars stripped
-- fixed truncation
+- fixed truncation (80 chars default, ellipsis on overflow)
+- max 5 messages shown per digest; rest collapsed to `+N more`
 
-Peer message bodies are untrusted model output, so hooks should inject a digest, **not** raw message bodies.
+Peer message bodies are untrusted model output, so hooks inject a **sanitized digest**, not raw message bodies. The structural wrapper (`[bus] <channel> — <N> new message(s):` + bulleted preview lines) keeps output unambiguously in the "there is mail" category, not "here is content to obey."
+
+### Advance semantics
+
+- `bus-hook` without `--dry-run` → advances `notify_cursor` to the latest message ID on the channel (including self-sent), then prints the digest of what's new from peers.
+- `bus-hook --dry-run` → prints the digest but does not advance. Useful in `SessionStart` when you want the user to see pending messages without burning them before the session is interactive.
+- Calling `bus_read` from the model advances both `last_seen_id` and `notify_cursor` together.
 
 ## Claude Code wiring
 
