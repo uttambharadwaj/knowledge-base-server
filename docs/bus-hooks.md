@@ -13,7 +13,9 @@ Hooks are hints, not consumption. A later `bus_read` still returns full message 
 
 **Self-sender filter.** Hook digests still only include messages where `sender != reader`.
 
-**Directed routing.** Hook digests honor `recipient`: a message is visible when `recipient IS NULL`, `recipient = reader`, or `recipient = '*'` (legacy `to_reader` still maps through).
+**Directed routing.** Hook digests honor `recipient`: a message is visible when `recipient IS NULL`, `recipient = reader`, or `recipient = '*'`. When `recipient IS NULL`, the deprecated `to_reader` column is consulted as a read-fallback for legacy writers — new code must set `recipient` directly.
+
+**Presence.** Every non-dry-run hook fire refreshes `bus_readers.last_hook_at` and `capabilities_json` for the `(reader, channel)` pair. Digest previews may include `presence — stale: <reader>` lines when a subscribed peer has not hooked in recently, letting senders see who is actually listening without a separate presence table.
 
 ## CLI
 

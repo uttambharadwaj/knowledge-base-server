@@ -2,12 +2,14 @@
 
 The knowledge-base MCP server now includes a **local-only message bus** for agent-to-agent coordination across Claude Code, Codex, Gemini, and shell scripts.
 
-## What ships in V1/V2
+## What ships
 
 - MCP tools: `bus_send`, `bus_read`
 - MCP resource template: `bus://{channel}`
-- CLI shims: `bus-send`, `bus-read`, `bus-hook`
+- CLI shims: `bus-send`, `bus-read`, `bus-hook`, `bus-bind` / `bus-unbind`, `bus-hook-current`, `bus-autobind`
 - Shared append-only SQLite storage at `~/.claude/bus/bus.db`
+- Typed envelope columns on `bus_messages`: `thread`, `reply_to`, `recipient`, `deadline`, `expects_reply` (all first-class `bus_send` params)
+- Presence folded into `bus_readers` (`last_hook_at`, `capabilities_json`) — refreshed on every hook fire
 
 Because this is an extension of `kb mcp`, you do **not** need a second MCP server if KB is already registered. Any client already pointed at `kb mcp` gets the bus tools automatically on next restart.
 
@@ -58,18 +60,21 @@ Use the `kind` field to make intent scannable at a glance. Conventions for paren
 
 `message` and `result` remain the generic fallbacks for less-structured traffic.
 
-## Metadata conventions
+## Envelope fields
 
-Use `metadata_json` for structured routing hints:
+These are first-class columns on `bus_messages` and accepted directly as `bus_send` parameters. Prefer them over stuffing routing hints into `metadata_json`:
 
-- `recipient` — intended recipient sender label (legacy `to` still maps through)
+- `recipient` — intended recipient reader id, or `"*"` for broadcast
 - `thread` — topic or subthread identifier (free-form, e.g. `"startup"`, `"review-round-2"`)
 - `reply_to` — the `id` of the message you're responding to
+- `deadline` — ISO-8601 timestamp the sender expects a reply by
 - `expects_reply` — `true` when the sender is waiting; receivers should prioritize these
 
-`recipient` is the preferred typed field going forward. Legacy `to_reader` remains a read-fallback compatibility path only.
+`metadata_json` is still supported for arbitrary unstructured hints (model version, branch name, etc.), but the five fields above must not live there — they drive hook-digest filtering and presence semantics.
 
-These are advisory — the bus does not enforce routing. They make filtering, threading, and "what's waiting on me" queries possible without schema changes.
+### `to_reader` — deprecated, read-fallback only
+
+`to_reader` was the V1/V2 name for what is now `recipient`. It remains accepted on both `bus_send` and hook-digest filtering as a **read-fallback compatibility path** — when `recipient IS NULL`, the reader falls back to `to_reader`. New code must use `recipient`. The `to_reader` column on `bus_messages` will be dropped in a future migration once no in-flight readers depend on it.
 
 ## Recommended flow
 
@@ -93,7 +98,7 @@ bus-send ticket:PF-1884 "Implementation finished. Tests passed." \
 
 **Core primitives:**
 
-- `bus_send(channel, sender, message, kind?, thread?, reply_to?, recipient?, deadline?, expects_reply?, metadata_json?)` — write
+- `bus_send(channel, sender, message, kind?, thread?, reply_to?, recipient?, deadline?, expects_reply?, to_reader?, metadata_json?)` — write. `to_reader` is deprecated; pass `recipient` instead.
 - `bus_read(channel, reader, wait?, timeout_ms?, limit?, peek?)` — stateful read for a named reader
 
 Advance semantics (V1): `bus_read` commits the cursor as soon as messages are returned (read-commit). If at-least-once processing becomes necessary, a future `bus_ack` can decouple read from commit.
