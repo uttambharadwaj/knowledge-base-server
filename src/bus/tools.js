@@ -21,14 +21,26 @@ export function getBusToolDefinitions() {
         kind: z.string().optional().default('message').describe('Message kind (e.g. message, result, status, error, handoff)'),
         thread: z.string().optional().describe('Logical thread/correlation label'),
         reply_to: z.number().optional().describe('Message id being replied to'),
-        to_reader: z.string().optional().describe('Directed recipient reader id, or "*" for broadcast'),
+        recipient: z.string().optional().describe('Directed recipient reader id, or "*" for broadcast'),
+        to_reader: z.string().optional().describe('Deprecated alias for recipient'),
         deadline: z.string().optional().describe('Optional ISO-8601 deadline'),
         expects_reply: z.boolean().optional().describe('Whether the sender expects a reply'),
         metadata_json: z.string().optional().describe('Optional JSON metadata string'),
       },
-      handler: async ({ channel, sender, message, kind, thread, reply_to, to_reader, deadline, expects_reply, metadata_json }) => {
+      handler: async ({ channel, sender, message, kind, thread, reply_to, recipient, to_reader, deadline, expects_reply, metadata_json }) => {
         try {
-          return ok(sendBusMessage({ channel, sender, message, kind, thread, reply_to, to_reader, deadline, expects_reply, metadata_json }));
+          return ok(sendBusMessage({
+            channel,
+            sender,
+            message,
+            kind,
+            thread,
+            reply_to,
+            recipient: recipient ?? to_reader,
+            deadline,
+            expects_reply,
+            metadata_json,
+          }));
         } catch (error) {
           return fail(error);
         }

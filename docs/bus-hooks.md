@@ -4,16 +4,16 @@ V2 adds a hook-friendly bridge so Claude/Codex sessions can be **nudged at turn 
 
 ## Design
 
-Each `(reader, channel)` now has a **single durable cursor** in `bus_readers`:
+Each `(reader, channel)` now has **two durable cursors** in `bus_readers`:
 
 - `last_seen_id` — advanced by explicit `bus_read`
-- the same `last_seen_id` is advanced by `bus-hook` after a non-dry-run digest is shown
+- `notify_cursor` — advanced by `bus-hook` after a non-dry-run digest is shown
 
-That means V3 treats hook delivery as delivery, not just a hint. If a hook surfaces a digest and advances the cursor, a later `bus_read` will not replay those same messages.
+Hooks are hints, not consumption. A later `bus_read` still returns full message bodies until `last_seen_id` advances. Explicit `bus_read` also bumps `notify_cursor` forward so already-read messages do not keep reappearing in digests.
 
 **Self-sender filter.** Hook digests still only include messages where `sender != reader`.
 
-**Directed routing.** Hook digests honor `to_reader`: a message is visible when `to_reader IS NULL`, `to_reader = reader`, or `to_reader = '*'`.
+**Directed routing.** Hook digests honor `recipient`: a message is visible when `recipient IS NULL`, `recipient = reader`, or `recipient = '*'` (legacy `to_reader` still maps through).
 
 ## CLI
 
@@ -77,10 +77,10 @@ Peer message bodies are untrusted model output, so hooks inject a **sanitized di
 
 ### Advance semantics
 
-- `bus-hook` without `--dry-run` → advances `last_seen_id` to the latest message ID on the channel, then prints the digest of what's visible to that reader.
-- `bus-hook --dry-run` → prints the digest but does not advance. Useful in `SessionStart` when you want the user to see pending messages without consuming them yet.
+- `bus-hook` without `--dry-run` → advances `notify_cursor` to the latest scanned message ID on the channel, then prints the digest of what's visible to that reader.
+- `bus-hook --dry-run` → prints the digest but does not advance `notify_cursor`. Useful in `SessionStart` when you want the user to see pending messages without consuming them yet.
 - `bus-hook-current` loops over every subscription in the resolved workspace binding, concatenates non-empty digests, and advances each subscription's cursor independently.
-- Every hook fire also refreshes `bus_presence(reader, channel, last_seen_at, capabilities_json)` for the subscriptions it touches.
+- Every hook fire refreshes `last_hook_at` / `capabilities_json` in `bus_readers`, which is also the presence source for digest summaries.
 
 ## Claude Code wiring
 

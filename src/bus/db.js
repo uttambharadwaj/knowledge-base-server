@@ -15,38 +15,44 @@ function migrateBusReaders(database) {
   const columns = database.prepare(`PRAGMA table_info(bus_readers)`).all();
   const columnNames = new Set(columns.map(column => column.name));
   const needsRebuild =
-    columnNames.has('notify_cursor')
+    !columnNames.has('notify_cursor')
     || !columnNames.has('last_hook_at')
     || !columnNames.has('capabilities_json');
 
   if (!needsRebuild) return;
 
+  const notifyCursorExpression = columnNames.has('notify_cursor')
+    ? `CASE
+        WHEN COALESCE(notify_cursor, 0) > COALESCE(last_seen_id, 0) THEN COALESCE(notify_cursor, 0)
+        ELSE COALESCE(last_seen_id, 0)
+      END`
+    : 'COALESCE(last_seen_id, 0)';
+
   database.exec(`
-    CREATE TABLE bus_readers_v3 (
+    CREATE TABLE bus_readers_v4 (
       reader TEXT NOT NULL,
       channel TEXT NOT NULL,
       last_seen_id INTEGER NOT NULL DEFAULT 0,
+      notify_cursor INTEGER NOT NULL DEFAULT 0,
       last_hook_at TEXT,
       capabilities_json TEXT,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (reader, channel)
     );
 
-    INSERT INTO bus_readers_v3 (reader, channel, last_seen_id, last_hook_at, capabilities_json, updated_at)
+    INSERT INTO bus_readers_v4 (reader, channel, last_seen_id, notify_cursor, last_hook_at, capabilities_json, updated_at)
     SELECT
       reader,
       channel,
-      CASE
-        WHEN COALESCE(notify_cursor, 0) > COALESCE(last_seen_id, 0) THEN COALESCE(notify_cursor, 0)
-        ELSE COALESCE(last_seen_id, 0)
-      END,
+      COALESCE(last_seen_id, 0),
+      ${notifyCursorExpression},
       NULL,
       NULL,
       COALESCE(updated_at, CURRENT_TIMESTAMP)
     FROM bus_readers;
 
     DROP TABLE bus_readers;
-    ALTER TABLE bus_readers_v3 RENAME TO bus_readers;
+    ALTER TABLE bus_readers_v4 RENAME TO bus_readers;
 
     CREATE INDEX IF NOT EXISTS idx_bus_readers_channel
       ON bus_readers(channel);
@@ -64,6 +70,7 @@ function initSchema(database) {
       metadata_json TEXT,
       thread TEXT,
       reply_to INTEGER,
+      recipient TEXT,
       to_reader TEXT,
       deadline TEXT,
       expects_reply INTEGER NOT NULL DEFAULT 0,
@@ -80,6 +87,7 @@ function initSchema(database) {
       reader TEXT NOT NULL,
       channel TEXT NOT NULL,
       last_seen_id INTEGER NOT NULL DEFAULT 0,
+      notify_cursor INTEGER NOT NULL DEFAULT 0,
       last_hook_at TEXT,
       capabilities_json TEXT,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -88,30 +96,20 @@ function initSchema(database) {
 
     CREATE INDEX IF NOT EXISTS idx_bus_readers_channel
       ON bus_readers(channel);
-
-    CREATE TABLE IF NOT EXISTS bus_presence (
-      reader TEXT NOT NULL,
-      channel TEXT NOT NULL,
-      last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      capabilities_json TEXT,
-      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (reader, channel)
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_bus_presence_channel
-      ON bus_presence(channel);
   `);
 
   addColumnIfMissing(database, 'bus_messages', 'thread', 'thread TEXT');
   addColumnIfMissing(database, 'bus_messages', 'reply_to', 'reply_to INTEGER');
+  addColumnIfMissing(database, 'bus_messages', 'recipient', 'recipient TEXT');
   addColumnIfMissing(database, 'bus_messages', 'to_reader', 'to_reader TEXT');
   addColumnIfMissing(database, 'bus_messages', 'deadline', 'deadline TEXT');
   addColumnIfMissing(database, 'bus_messages', 'expects_reply', 'expects_reply INTEGER NOT NULL DEFAULT 0');
   database.exec(`
-    CREATE INDEX IF NOT EXISTS idx_bus_messages_channel_to_reader_id
-      ON bus_messages(channel, to_reader, id);
+    CREATE INDEX IF NOT EXISTS idx_bus_messages_channel_recipient_id
+      ON bus_messages(channel, recipient, id);
   `);
   migrateBusReaders(database);
+  database.exec('DROP TABLE IF EXISTS bus_presence;');
 }
 
 export function getBusDb() {

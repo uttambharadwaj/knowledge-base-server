@@ -62,10 +62,12 @@ Use the `kind` field to make intent scannable at a glance. Conventions for paren
 
 Use `metadata_json` for structured routing hints:
 
-- `to` — intended recipient sender label (e.g. `"claude:architect"`)
+- `recipient` — intended recipient sender label (legacy `to` still maps through)
 - `thread` — topic or subthread identifier (free-form, e.g. `"startup"`, `"review-round-2"`)
 - `reply_to` — the `id` of the message you're responding to
 - `expects_reply` — `true` when the sender is waiting; receivers should prioritize these
+
+`recipient` is the preferred typed field going forward. Legacy `to_reader` remains a read-fallback compatibility path only.
 
 These are advisory — the bus does not enforce routing. They make filtering, threading, and "what's waiting on me" queries possible without schema changes.
 
@@ -91,17 +93,19 @@ bus-send ticket:PF-1884 "Implementation finished. Tests passed." \
 
 **Core primitives:**
 
-- `bus_send(channel, sender, message, kind?, thread?, reply_to?, to_reader?, deadline?, expects_reply?, metadata_json?)` — write
+- `bus_send(channel, sender, message, kind?, thread?, reply_to?, recipient?, deadline?, expects_reply?, metadata_json?)` — write
 - `bus_read(channel, reader, wait?, timeout_ms?, limit?, peek?)` — stateful read for a named reader
 
 Advance semantics (V1): `bus_read` commits the cursor as soon as messages are returned (read-commit). If at-least-once processing becomes necessary, a future `bus_ack` can decouple read from commit.
 
 ### Hook bridge (V2)
 
-`kb bus-hook <channel> --reader <name>` emits a sanitized digest for hook systems using the same reader cursor as `bus_read`.
+`kb bus-hook <channel> --reader <name>` emits a sanitized digest for hook systems using a separate notify cursor from `bus_read`.
 
-- `last_seen_id` tracks both explicit reads and delivered hook digests
-- `--dry-run` lets a hook preview pending messages without consuming them
+- `last_seen_id` tracks explicit `bus_read` consumption
+- `notify_cursor` tracks which messages have already been surfaced as hook hints
+- explicit `bus_read` advances both cursors so stale hook reminders do not repeat
+- `--dry-run` lets a hook preview pending messages without advancing `notify_cursor`
 
 See [`docs/bus-hooks.md`](./bus-hooks.md) for wiring examples.
 

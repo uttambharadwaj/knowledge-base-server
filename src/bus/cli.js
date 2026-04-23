@@ -58,16 +58,16 @@ export async function runBusSendCli(args) {
   const kind = readFlag(args, '--kind', 'message');
   const thread = readFlag(args, '--thread');
   const reply_to = readFlag(args, '--reply-to');
-  const to_reader = readFlag(args, '--to');
+  const recipient = readFlag(args, '--recipient', readFlag(args, '--to'));
   const deadline = readFlag(args, '--deadline');
   const metadata_json = readFlag(args, '--metadata');
   const expects_reply = args.includes('--expects-reply') ? true : undefined;
-  const positional = removeFlags(args, ['--sender', '--kind', '--thread', '--reply-to', '--to', '--deadline', '--metadata']);
+  const positional = removeFlags(args, ['--sender', '--kind', '--thread', '--reply-to', '--recipient', '--to', '--deadline', '--metadata']);
   const [channel, ...messageParts] = positional;
   const message = messageParts.join(' ').trim();
 
   if (!channel || !message) {
-    console.error('Usage: bus-send <channel> <message> [--sender <name>] [--kind <kind>] [--thread <thread>] [--reply-to <id>] [--to <reader>] [--deadline <iso8601>] [--expects-reply] [--metadata <json>]');
+    console.error('Usage: bus-send <channel> <message> [--sender <name>] [--kind <kind>] [--thread <thread>] [--reply-to <id>] [--recipient <reader>] [--deadline <iso8601>] [--expects-reply] [--metadata <json>]');
     process.exit(1);
   }
 
@@ -78,7 +78,7 @@ export async function runBusSendCli(args) {
     kind,
     thread,
     reply_to,
-    to_reader,
+    recipient,
     deadline,
     expects_reply,
     metadata_json,

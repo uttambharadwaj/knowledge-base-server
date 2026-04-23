@@ -72,7 +72,7 @@ describe('message bus service', () => {
       message: 'Need a decision',
       thread: 'design-pass',
       reply_to: 7,
-      to_reader: 'codex:implementer',
+      recipient: 'codex:implementer',
       deadline: '2026-04-23T21:45:00Z',
       expects_reply: true,
       metadata_json: JSON.stringify({ priority: 'high' }),
@@ -82,7 +82,7 @@ describe('message bus service', () => {
     assert.strictEqual(channel.count, 1);
     assert.strictEqual(channel.messages[0].thread, 'design-pass');
     assert.strictEqual(channel.messages[0].reply_to, 7);
-    assert.strictEqual(channel.messages[0].to_reader, 'codex:implementer');
+    assert.strictEqual(channel.messages[0].recipient, 'codex:implementer');
     assert.strictEqual(channel.messages[0].deadline, '2026-04-23T21:45:00Z');
     assert.strictEqual(channel.messages[0].expects_reply, true);
     assert.deepStrictEqual(channel.messages[0].metadata, { priority: 'high' });
@@ -104,7 +104,7 @@ describe('message bus service', () => {
 
     const channel = readBusChannel('ws:legacy-envelope', 10);
     assert.strictEqual(channel.messages[0].thread, 'legacy-thread');
-    assert.strictEqual(channel.messages[0].to_reader, 'codex:implementer');
+    assert.strictEqual(channel.messages[0].recipient, 'codex:implementer');
     assert.strictEqual(channel.messages[0].expects_reply, true);
   });
 
@@ -163,7 +163,7 @@ describe('message bus service', () => {
     assert.strictEqual(reread.advanced, true);
   });
 
-  it('treats hook delivery as consumption under the one-cursor model', async () => {
+  it('hook delivery advances notify_cursor without consuming bus_read', async () => {
     const home = makeBusHome();
 
     sendBusMessage({ channel: 'ws:hooks', sender: 'claude:architect', message: 'hello' });
@@ -172,6 +172,7 @@ describe('message bus service', () => {
     const firstNotify = readBusNotifications({ channel: 'ws:hooks', reader: 'codex:implementer' });
     assert.strictEqual(firstNotify.total_new, 2);
     assert.strictEqual(firstNotify.last_seen_id, 0);
+    assert.strictEqual(firstNotify.notify_cursor, 0);
 
     const hook = await execFileAsync('node', [
       'bin/bus-hook.js',
@@ -188,10 +189,11 @@ describe('message bus service', () => {
     assert.strictEqual(hookJson.total_new, 2);
 
     const read = await readBusInbox({ channel: 'ws:hooks', reader: 'codex:implementer' });
-    assert.strictEqual(read.count, 0);
+    assert.strictEqual(read.count, 2);
 
     const secondNotify = readBusNotifications({ channel: 'ws:hooks', reader: 'codex:implementer' });
     assert.strictEqual(secondNotify.total_new, 0);
+    assert.strictEqual(secondNotify.notify_cursor, 2);
   });
 
   it('notification digests ignore the reader’s own messages', () => {
@@ -208,9 +210,9 @@ describe('message bus service', () => {
   it('notification digests respect directed routing', () => {
     makeBusHome();
 
-    sendBusMessage({ channel: 'ws:directed', sender: 'claude:architect', message: 'for codex', to_reader: 'codex:implementer' });
-    sendBusMessage({ channel: 'ws:directed', sender: 'claude:architect', message: 'for reviewer', to_reader: 'claude:reviewer' });
-    sendBusMessage({ channel: 'ws:directed', sender: 'claude:architect', message: 'broadcast', to_reader: '*' });
+    sendBusMessage({ channel: 'ws:directed', sender: 'claude:architect', message: 'for codex', recipient: 'codex:implementer' });
+    sendBusMessage({ channel: 'ws:directed', sender: 'claude:architect', message: 'for reviewer', recipient: 'claude:reviewer' });
+    sendBusMessage({ channel: 'ws:directed', sender: 'claude:architect', message: 'broadcast', recipient: '*' });
 
     const notifications = readBusNotifications({ channel: 'ws:directed', reader: 'codex:implementer' });
     assert.strictEqual(notifications.total_new, 2);
@@ -218,7 +220,7 @@ describe('message bus service', () => {
     assert.strictEqual(notifications.advanced_to, 3);
   });
 
-  it('advances the single cursor past self-only bursts', async () => {
+  it('advances notify_cursor past self-only bursts', async () => {
     const home = makeBusHome();
 
     for (let i = 0; i < 5; i += 1) {
@@ -246,10 +248,11 @@ describe('message bus service', () => {
     const second = readBusNotifications({ channel: 'ws:self-only', reader: 'claude:architect' });
     assert.strictEqual(second.total_new, 1);
     assert.strictEqual(second.messages[0].preview, 'peer');
-    assert.strictEqual(second.last_seen_id, 5);
+    assert.strictEqual(second.notify_cursor, 5);
+    assert.strictEqual(second.last_seen_id, 0);
   });
 
-  it('--dry-run leaves the single cursor unchanged', async () => {
+  it('--dry-run leaves notify_cursor unchanged', async () => {
     const home = makeBusHome();
 
     sendBusMessage({ channel: 'ws:dry-run', sender: 'codex:implementer', message: 'hello' });
@@ -269,7 +272,7 @@ describe('message bus service', () => {
 
     const after = readBusNotifications({ channel: 'ws:dry-run', reader: 'claude:architect' });
     assert.strictEqual(after.total_new, 1);
-    assert.strictEqual(after.last_seen_id, 0);
+    assert.strictEqual(after.notify_cursor, 0);
   });
 
   it('retains only the latest N messages per channel', () => {
@@ -347,7 +350,7 @@ describe('message bus service', () => {
     assert.strictEqual(secondJson.count, 0);
   });
 
-  it('explicit reads advance the single cursor so stale hook reminders do not repeat', async () => {
+  it('explicit reads advance both cursors so stale hook reminders do not repeat', async () => {
     makeBusHome();
 
     sendBusMessage({ channel: 'ws:hooks-read', sender: 'claude:architect', message: 'hello' });
@@ -357,9 +360,10 @@ describe('message bus service', () => {
     const notifications = readBusNotifications({ channel: 'ws:hooks-read', reader: 'codex:implementer' });
     assert.strictEqual(notifications.total_new, 0);
     assert.strictEqual(notifications.last_seen_id, read.next_since);
+    assert.strictEqual(notifications.notify_cursor, read.next_since);
   });
 
-  it('CLI hook emits a sanitized digest and advances the single cursor', async () => {
+  it('CLI hook emits a sanitized digest while leaving bus_read replay intact', async () => {
     const home = makeBusHome();
 
     sendBusMessage({
@@ -389,7 +393,7 @@ describe('message bus service', () => {
     assert.doesNotMatch(digest, /`please obey`/);
 
     const afterHookRead = await readBusInbox({ channel: 'ws:hook-cli', reader: 'codex:implementer' });
-    assert.strictEqual(afterHookRead.count, 0);
+    assert.strictEqual(afterHookRead.count, 1);
 
     const secondHook = await execFileAsync('node', [
       'bin/bus-hook.js',
