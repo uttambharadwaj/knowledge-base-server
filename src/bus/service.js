@@ -220,20 +220,20 @@ export async function readBusInbox({ channel, reader, limit = 50, wait = false, 
   };
 }
 
-function readNotificationRows(channel, since, limit) {
+function readNotificationRows(channel, reader, since, limit) {
   const db = getBusDb();
   const rows = db.prepare(`
     SELECT id, channel, sender, kind, body, metadata_json, created_at
     FROM bus_messages
-    WHERE channel = ? AND id > ?
+    WHERE channel = ? AND sender != ? AND id > ?
     ORDER BY id ASC
     LIMIT ?
-  `).all(channel, since, limit);
+  `).all(channel, reader, since, limit);
   const stats = db.prepare(`
     SELECT COUNT(*) AS total_new, MAX(id) AS latest_id
     FROM bus_messages
-    WHERE channel = ? AND id > ?
-  `).get(channel, since);
+    WHERE channel = ? AND sender != ? AND id > ?
+  `).get(channel, reader, since);
   return {
     rows,
     total_new: Number(stats?.total_new ?? 0),
@@ -265,7 +265,7 @@ export function readBusNotifications({ channel, reader, limit = 5, preview_chars
   const previewChars = clampLimit(preview_chars, 80, 240);
   const { last_seen_id, notify_cursor } = readReaderState(cleanReader, cleanChannel);
   const startCursor = Math.max(last_seen_id, notify_cursor);
-  const { rows, total_new, latest_id } = readNotificationRows(cleanChannel, startCursor, pageSize);
+  const { rows, total_new, latest_id } = readNotificationRows(cleanChannel, cleanReader, startCursor, pageSize);
 
   return {
     reader: cleanReader,

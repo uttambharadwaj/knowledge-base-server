@@ -151,6 +151,17 @@ describe('message bus service', () => {
     assert.strictEqual(secondNotify.total_new, 0);
   });
 
+  it('notification digests ignore the reader’s own messages', () => {
+    makeBusHome();
+
+    sendBusMessage({ channel: 'ws:self-filter', sender: 'claude:architect', message: 'my sync' });
+    sendBusMessage({ channel: 'ws:self-filter', sender: 'codex:implementer', message: 'peer reply' });
+
+    const notifications = readBusNotifications({ channel: 'ws:self-filter', reader: 'claude:architect' });
+    assert.strictEqual(notifications.total_new, 1);
+    assert.deepStrictEqual(notifications.messages.map(msg => msg.sender), ['codex:implementer']);
+  });
+
   it('retains only the latest N messages per channel', () => {
     makeBusHome();
     process.env.KB_BUS_RETENTION_MESSAGES = '2';
