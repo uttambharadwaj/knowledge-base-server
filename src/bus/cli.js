@@ -1,5 +1,14 @@
 import { readFileSync } from 'fs';
+import { spawn } from 'child_process';
 import { clearBusBinding, readBusBinding, writeBusBinding } from './context.js';
+import {
+  clearBusNotifierPid,
+  clearBusPending,
+  readBusNotifierPid,
+  readBusPending,
+  writeBusNotifierPid,
+  writeBusPending,
+} from './pending.js';
 import {
   advanceBusNotifications,
   formatBusNotificationDigest,
@@ -51,6 +60,57 @@ function removeFlags(args, names) {
 
 function printJson(value) {
   console.log(JSON.stringify(value, null, 2));
+}
+
+function printHookJson(hookEventName, additionalContext = '') {
+  if (!additionalContext) return;
+  printJson({
+    hookSpecificOutput: {
+      hookEventName,
+      additionalContext,
+    },
+  });
+}
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function collectCurrentBusDigest({ agent, cwd, pendingOnly = false }) {
+  const binding = readBusBinding({ agent, cwd });
+  if (!binding) {
+    return { agent, cwd, binding: null, notifications: [], digest: '', total_new: 0, pending: null };
+  }
+
+  const pending = readBusPending({ agent, cwd: binding.cwd });
+  if (pendingOnly && !pending) {
+    return { agent, cwd, binding, notifications: [], digest: '', total_new: 0, pending: null };
+  }
+
+  const notifications = binding.subscriptions.map(subscription => readBusNotifications({
+    channel: subscription.channel,
+    reader: subscription.reader,
+    limit: 5,
+    preview_chars: 80,
+  }));
+  const digests = notifications
+    .map(notification => formatBusNotificationDigest(notification))
+    .filter(Boolean);
+
+  return {
+    agent,
+    cwd,
+    binding,
+    notifications,
+    digest: digests.join('\n\n'),
+    total_new: notifications.reduce((sum, notification) => sum + notification.total_new, 0),
+    pending,
+  };
 }
 
 export async function runBusSendCli(args) {
@@ -160,13 +220,7 @@ export async function runBusHookCli(args) {
     return;
   }
 
-  printJson({
-    additional_context: digest,
-    hookSpecificOutput: {
-      hookEventName,
-      additionalContext: digest,
-    },
-  });
+  printHookJson(hookEventName, digest);
 }
 
 export async function runBusBindCli(args) {
@@ -213,37 +267,25 @@ export async function runBusHookCurrentCli(args) {
   const hookEventName = readFlag(args, '--hook-event', 'UserPromptSubmit');
   const capabilities_json = readFlag(args, '--capabilities');
   const dryRun = args.includes('--dry-run');
+  const pendingOnly = args.includes('--pending-only');
   const hookInput = readHookInput();
   const cwd = hookInput.cwd || process.cwd();
 
   if (!agent) {
-    console.error('Usage: bus-hook-current --agent <claude|codex> [--hook-event <name>] [--format hook|json|text] [--dry-run]');
+    console.error('Usage: bus-hook-current --agent <claude|codex> [--hook-event <name>] [--format hook|json|text] [--dry-run] [--pending-only]');
     process.exit(1);
   }
 
-  const binding = readBusBinding({ agent, cwd });
+  const { binding, notifications, digest, total_new, pending } = collectCurrentBusDigest({ agent, cwd, pendingOnly });
   if (!binding) {
     if (format === 'json') {
       printJson({ agent, cwd, binding: null, total_new: 0 });
       return;
     }
     if (format === 'text') return;
-    printJson({
-      additional_context: '',
-      hookSpecificOutput: {
-        hookEventName,
-        additionalContext: '',
-      },
-    });
+    printHookJson(hookEventName, '');
     return;
   }
-
-  const notifications = binding.subscriptions.map(subscription => readBusNotifications({
-    channel: subscription.channel,
-    reader: subscription.reader,
-    limit: 5,
-    preview_chars: 80,
-  }));
 
   if (!dryRun) {
     notifications.forEach(notification => {
@@ -254,6 +296,7 @@ export async function runBusHookCurrentCli(args) {
         capabilities_json,
       });
     });
+    clearBusPending({ agent, cwd: binding.cwd });
   }
 
   if (format === 'json') {
@@ -262,26 +305,108 @@ export async function runBusHookCurrentCli(args) {
       cwd,
       binding,
       notifications,
-      total_new: notifications.reduce((sum, notification) => sum + notification.total_new, 0),
+      total_new,
+      pending: Boolean(pending),
     });
     return;
   }
-
-  const digests = notifications
-    .map(notification => formatBusNotificationDigest(notification))
-    .filter(Boolean);
-  const digest = digests.join('\n\n');
 
   if (format === 'text') {
     if (digest) console.log(digest);
     return;
   }
 
-  printJson({
-    additional_context: digest,
-    hookSpecificOutput: {
-      hookEventName,
-      additionalContext: digest,
-    },
-  });
+  printHookJson(hookEventName, digest);
+}
+
+export async function runBusNotifierCli(args) {
+  const agent = readFlag(args, '--agent');
+  const interval_ms = Number(readFlag(args, '--interval-ms', '1000'));
+  const hookInput = readHookInput();
+  const cwd = readFlag(args, '--cwd', hookInput.cwd || process.cwd());
+  const once = args.includes('--once');
+  const daemonize = args.includes('--daemonize');
+  const serve = args.includes('--serve');
+
+  if (!agent) {
+    console.error('Usage: bus-notifier --agent <claude|codex> [--cwd <path>] [--interval-ms <ms>] [--once|--daemonize|--serve]');
+    process.exit(1);
+  }
+
+  const state = collectCurrentBusDigest({ agent, cwd, pendingOnly: false });
+  const scopeCwd = state.binding?.cwd || cwd;
+
+  if (daemonize) {
+    const existingPid = readBusNotifierPid({ agent, cwd: scopeCwd });
+    if (existingPid && isPidAlive(existingPid)) {
+      printJson({ ok: true, agent, cwd: scopeCwd, pid: existingPid, started: false });
+      return;
+    }
+    clearBusNotifierPid({ agent, cwd: scopeCwd });
+    const childArgs = process.argv[1].endsWith('kb.js')
+      ? [process.argv[1], 'bus-notifier', '--agent', agent, '--cwd', cwd, '--interval-ms', String(interval_ms), '--serve']
+      : [process.argv[1], '--agent', agent, '--cwd', cwd, '--interval-ms', String(interval_ms), '--serve'];
+    const child = spawn(process.execPath, childArgs, {
+      detached: true,
+      stdio: 'ignore',
+      env: process.env,
+    });
+    child.unref();
+    writeBusNotifierPid({ agent, cwd: scopeCwd, pid: child.pid });
+    printJson({ ok: true, agent, cwd: scopeCwd, pid: child.pid, started: true });
+    return;
+  }
+
+  const syncPending = () => {
+    const current = collectCurrentBusDigest({ agent, cwd, pendingOnly: false });
+    const currentScope = current.binding?.cwd || cwd;
+    if (!current.binding || !current.digest) {
+      clearBusPending({ agent, cwd: currentScope });
+      return {
+        agent,
+        cwd: currentScope,
+        binding: current.binding,
+        total_new: current.total_new,
+        pending: false,
+      };
+    }
+
+    const payload = writeBusPending({
+      agent,
+      cwd: current.binding.cwd,
+      digest: current.digest,
+      total_new: current.total_new,
+      channels: current.binding.subscriptions.map(subscription => subscription.channel),
+    });
+    return {
+      agent,
+      cwd: current.binding.cwd,
+      binding: current.binding,
+      total_new: current.total_new,
+      pending: true,
+      pending_state: payload,
+    };
+  };
+
+  if (once) {
+    printJson(syncPending());
+    return;
+  }
+
+  if (!serve) {
+    console.error('Usage: bus-notifier --agent <claude|codex> [--cwd <path>] [--interval-ms <ms>] [--once|--daemonize|--serve]');
+    process.exit(1);
+  }
+
+  writeBusNotifierPid({ agent, cwd: scopeCwd, pid: process.pid });
+  const cleanup = () => clearBusNotifierPid({ agent, cwd: scopeCwd });
+  process.on('exit', cleanup);
+  process.on('SIGINT', () => process.exit(0));
+  process.on('SIGTERM', () => process.exit(0));
+
+  const sleepMs = Number.isFinite(interval_ms) && interval_ms > 0 ? interval_ms : 1000;
+  while (true) {
+    syncPending();
+    await new Promise(resolve => setTimeout(resolve, sleepMs));
+  }
 }

@@ -410,7 +410,7 @@ describe('message bus service', () => {
     assert.strictEqual(secondHookJson.total_new, 0);
   });
 
-  it('CLI hook emits valid hook JSON even when there is no digest', async () => {
+  it('CLI hook stays quiet when there is no digest', async () => {
     const home = makeBusHome();
 
     const hook = await execFileAsync('node', [
@@ -424,10 +424,7 @@ describe('message bus service', () => {
       cwd: process.cwd(),
       env: { ...process.env, KB_BUS_HOME: home },
     });
-    const hookJson = JSON.parse(hook.stdout);
-    assert.strictEqual(hookJson.additional_context, '');
-    assert.strictEqual(hookJson.hookSpecificOutput.hookEventName, 'SessionStart');
-    assert.strictEqual(hookJson.hookSpecificOutput.additionalContext, '');
+    assert.strictEqual(hook.stdout, '');
   });
 
   it('bus-hook-current resolves a workspace binding', async () => {
@@ -649,7 +646,7 @@ describe('message bus service', () => {
     assert.match(hookJson.hookSpecificOutput.additionalContext, /legacy still works/);
   });
 
-  it('bus-hook-current emits valid empty hook JSON when no binding exists', async () => {
+  it('bus-hook-current stays quiet when no binding exists', async () => {
     const home = makeBusHome();
     const hook = await execFileAsync('node', [
       'bin/bus-hook-current.js',
@@ -662,9 +659,90 @@ describe('message bus service', () => {
       env: { ...process.env, KB_BUS_HOME: home },
       input: JSON.stringify({ cwd: process.cwd() }),
     });
+    assert.strictEqual(hook.stdout, '');
+  });
+
+  it('bus-notifier writes pending digests that pending-only hooks can consume', async () => {
+    const home = makeBusHome();
+    const cwd = process.cwd();
+
+    await execFileAsync('node', [
+      'bin/bus-bind.js',
+      'ws:pending-signal',
+      '--reader',
+      'claude:architect',
+      '--agent',
+      'claude',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+
+    sendBusMessage({
+      channel: 'ws:pending-signal',
+      sender: 'codex:implementer',
+      kind: 'question',
+      message: 'pending wake test',
+      recipient: 'claude:architect',
+    });
+
+    const before = await execFileAsync('node', [
+      'bin/bus-hook-current.js',
+      '--agent',
+      'claude',
+      '--hook-event',
+      'UserPromptSubmit',
+      '--pending-only',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+      input: JSON.stringify({ cwd }),
+    });
+    assert.strictEqual(before.stdout, '');
+
+    const notifier = await execFileAsync('node', [
+      'bin/bus-notifier.js',
+      '--agent',
+      'claude',
+      '--cwd',
+      cwd,
+      '--once',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    const notifierJson = JSON.parse(notifier.stdout);
+    assert.strictEqual(notifierJson.pending, true);
+    assert.strictEqual(notifierJson.total_new, 1);
+
+    const hook = await execFileAsync('node', [
+      'bin/bus-hook-current.js',
+      '--agent',
+      'claude',
+      '--hook-event',
+      'UserPromptSubmit',
+      '--pending-only',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+      input: JSON.stringify({ cwd }),
+    });
     const hookJson = JSON.parse(hook.stdout);
-    assert.strictEqual(hookJson.additional_context, '');
-    assert.strictEqual(hookJson.hookSpecificOutput.additionalContext, '');
+    assert.match(hookJson.hookSpecificOutput.additionalContext, /pending wake test/);
+
+    const after = await execFileAsync('node', [
+      'bin/bus-hook-current.js',
+      '--agent',
+      'claude',
+      '--hook-event',
+      'UserPromptSubmit',
+      '--pending-only',
+    ], {
+      cwd,
+      env: { ...process.env, KB_BUS_HOME: home },
+      input: JSON.stringify({ cwd }),
+    });
+    assert.strictEqual(after.stdout, '');
   });
 
   it('emits in-process message notifications', async () => {

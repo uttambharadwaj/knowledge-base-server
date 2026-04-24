@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import { dirname, join } from 'path';
 import { getBusHome } from './config.js';
 
-function normalizeCwd(cwd) {
+export function normalizeCwd(cwd) {
   const value = typeof cwd === 'string' ? cwd.trim() : '';
   if (!value) return '';
   try {

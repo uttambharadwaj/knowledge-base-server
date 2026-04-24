@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // bin/kb.js — CLI entry point
-// Commands: start, stop, mcp, register, ingest <path>, search <query>, status, setup, bus-send, bus-read, bus-hook, bus-bind, bus-unbind, bus-hook-current
+// Commands: start, stop, mcp, register, ingest <path>, search <query>, status, setup, bus-send, bus-read, bus-hook, bus-bind, bus-unbind, bus-hook-current, bus-notifier
 
 import { lockPreferredNodeRuntime } from '../src/cli/runtime-node.js';
 import 'dotenv/config';
@@ -24,6 +24,7 @@ const commands = {
   'bus-bind': () => import('../src/bus/cli.js').then(m => m.runBusBindCli(args)),
   'bus-unbind': () => import('../src/bus/cli.js').then(m => m.runBusUnbindCli(args)),
   'bus-hook-current': () => import('../src/bus/cli.js').then(m => m.runBusHookCurrentCli(args)),
+  'bus-notifier': () => import('../src/bus/cli.js').then(m => m.runBusNotifierCli(args)),
   'capture-x': () => import('../src/capture/x-bookmarks.js').then(m => {
     const bookmarksPath = args[0] || (process.env.HOME + '/knowledgebase/x_bookmarks.md');
     const vaultPath = process.env.OBSIDIAN_VAULT_PATH;
@@ -90,6 +91,7 @@ Commands:
   bus-bind           Add/list workspace bus subscriptions for an agent
   bus-unbind         Clear one or all workspace bus subscriptions for an agent
   bus-hook-current   Resolve the current workspace binding and emit hook digests
+  bus-notifier       Maintain a background pending-digest notifier for the current workspace binding
   vault reindex      Reindex Obsidian vault
   classify           Auto-classify new clippings/inbox notes (--dry-run to preview)
   summarize          Add AI summaries to docs without them (--dry-run, --limit=N)

@@ -110,4 +110,41 @@ describe('autobind', () => {
     assert.ok(match);
     assert.strictEqual(match.ticket, '6000');
   });
+
+  it('stays quiet when invoked from a hook', () => {
+    makeBusHome();
+    const { full } = makeWorkspace('worktrees/pf-7000-hook-mode/src');
+
+    const stdout = execFileSync('node', [
+      'bin/bus-autobind.js',
+      '--agent',
+      'claude',
+    ], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      input: JSON.stringify({ cwd: full, hook_event_name: 'SessionStart' }),
+      env: { ...process.env, KB_BUS_HOME: process.env.KB_BUS_HOME },
+    });
+
+    assert.strictEqual(stdout, '');
+  });
+
+  it('keeps CLI JSON output when not invoked from a hook', () => {
+    makeBusHome();
+    const { full } = makeWorkspace('worktrees/pf-8000-cli-mode/src');
+
+    const stdout = execFileSync('node', [
+      'bin/bus-autobind.js',
+      '--agent',
+      'claude',
+    ], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      env: { ...process.env, KB_BUS_HOME: process.env.KB_BUS_HOME },
+    });
+
+    const result = JSON.parse(stdout);
+    assert.strictEqual(result.bound, false);
+    assert.strictEqual(result.reason, 'no-ticket');
+  });
 });

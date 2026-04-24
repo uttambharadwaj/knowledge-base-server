@@ -43,4 +43,16 @@ const cwd = hookInput.cwd || process.cwd();
 
 const { autobind } = await import('../src/bus/autobind.js');
 const result = autobind({ agent, cwd });
-console.log(JSON.stringify(result, null, 2));
+
+const hookEventName =
+  readFlag(args, '--hook-event')
+  || hookInput.hook_event_name
+  || hookInput.hookEventName
+  || hookInput.hookSpecificOutput?.hookEventName;
+
+if (hookEventName || Object.keys(hookInput).length > 0) {
+  // Hook mode is side-effect only. Stay quiet so Codex/Claude only need to
+  // validate hook JSON from the actual notification hook, not autobind.
+} else {
+  console.log(JSON.stringify(result, null, 2));
+}
