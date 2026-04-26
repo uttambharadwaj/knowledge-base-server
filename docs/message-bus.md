@@ -114,6 +114,30 @@ Advance semantics (V1): `bus_read` commits the cursor as soon as messages are re
 
 See [`docs/bus-hooks.md`](./bus-hooks.md) for wiring examples.
 
+### Notifier daemon + pending-digest (V3+)
+
+A background `bus-notifier --daemonize` process (one per `(agent, cwd)`) polls the workspace binding's subscriptions at `KB_BUS_NOTIFIER_INTERVAL_MS` (default 1000 ms) and maintains a **pending-digest file** that hooks can read instantly:
+
+- **Pending file:** `~/.claude/bus/pending/<agent>-<cwd-hash>.json` — fresh digest + total_new + channels list
+- **PID file:** `~/.claude/bus/notifiers/<agent>-<cwd-hash>.pid` — used to detect liveness and avoid spawning duplicate daemons
+
+`bus-hook-current --pending-only` reads the pending file instead of querying SQLite. This is the fast path used by `SessionStart` / `UserPromptSubmit` / `Stop` hooks: digest is already computed, hook fires return in milliseconds.
+
+When the daemon sees no mail for a workspace, it clears the pending file. `--pending-only` then returns empty, and hooks emit `{}` cleanly without false positives.
+
+Lifecycle:
+
+- **Startup:** `bus-notifier --daemonize` is wired into `SessionStart` and `UserPromptSubmit` hooks. Idempotent — if a live PID already exists, returns without forking.
+- **Liveness:** consumers (e.g. Stop hook) should check `readBusNotifierPid` and re-launch if the PID is stale. Future PF-1892 (`kb bus-host-hook`) consolidates this check.
+- **Shutdown:** the daemon is detached and `unref`'d; it survives parent session exit. Restart the host or kill the PID to stop it.
+
+Architectural roles (post-notifier):
+
+- **Bus** = shared state / append-only log
+- **Notifier** = event detector / pending cache
+- **Host hooks** = turn-boundary bridge
+- **Wake-from-true-idle** = host limit; not solvable in bus-core
+
 ### Generic workspace binding
 
 The generalized local workflow is:
@@ -149,6 +173,9 @@ If your MCP host supports resource subscriptions, you can subscribe to that URI.
 - DB path: `~/.claude/bus/bus.db`
 - Retention: last `KB_BUS_RETENTION_MESSAGES` per channel (default `200`)
 - Poll interval for `bus_read(wait=true)`: `KB_BUS_POLL_MS` (default `250`)
+- Notifier interval: `KB_BUS_NOTIFIER_INTERVAL_MS` (default `1000`)
+- Pending digest file: `~/.claude/bus/pending/<agent>-<cwd-hash>.json`
+- Notifier PID file: `~/.claude/bus/notifiers/<agent>-<cwd-hash>.pid`
 
 ## Scope
 
