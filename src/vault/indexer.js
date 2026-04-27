@@ -7,7 +7,7 @@ import {
   getVaultFile, upsertVaultFile, deleteVaultFile, getAllVaultPaths,
 } from '../db.js';
 
-let indexing = false;
+let indexQueue = Promise.resolve();
 
 const IGNORE_DIRS = new Set(['.obsidian', '.trash', '.git', '_assets', '_system', 'node_modules', 'textgenerator']);
 const IGNORE_FILES = new Set(['.DS_Store', 'Thumbs.db']);
@@ -22,8 +22,17 @@ export function scanVault(vaultPath) {
       if (IGNORE_DIRS.has(entry.name)) continue;
 
       const fullPath = join(dir, entry.name);
-      const isDir = entry.isDirectory() || (entry.isSymbolicLink() && statSync(fullPath).isDirectory());
-      const isFile = entry.isFile() || (entry.isSymbolicLink() && statSync(fullPath).isFile());
+      let linkedStat = null;
+      if (entry.isSymbolicLink()) {
+        try {
+          linkedStat = statSync(fullPath);
+        } catch {
+          continue;
+        }
+      }
+
+      const isDir = entry.isDirectory() || linkedStat?.isDirectory();
+      const isFile = entry.isFile() || linkedStat?.isFile();
       if (isDir) {
         walk(fullPath);
       } else if (isFile) {
@@ -45,13 +54,12 @@ function hashContent(content) {
 }
 
 export async function indexVault(vaultPath, { embeddings = false } = {}) {
-  if (indexing) return { indexed: 0, skipped: 0, deleted: 0, embedded: 0, errors: ['Index already in progress'], total: 0 };
-  indexing = true;
-  try {
-    return await _indexVault(vaultPath, { embeddings });
-  } finally {
-    indexing = false;
-  }
+  const queuedRun = indexQueue.then(
+    () => _indexVault(vaultPath, { embeddings }),
+    () => _indexVault(vaultPath, { embeddings }),
+  );
+  indexQueue = queuedRun.catch(() => {});
+  return queuedRun;
 }
 
 async function _indexVault(vaultPath, { embeddings = false } = {}) {

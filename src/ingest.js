@@ -1,5 +1,6 @@
 import { readFileSync, statSync, readdirSync, copyFileSync, existsSync } from 'fs';
 import { extname, basename, join } from 'path';
+import { parseVaultNote } from './vault/parser.js';
 import { FILES_DIR } from './paths.js';
 import { insertDocument, listDocuments } from './db.js';
 
@@ -42,13 +43,31 @@ function extractContent(filePath, type, filename) {
   return `[${type} file: ${filename}] Size: ${fileSize} bytes`;
 }
 
+export function getMarkdownIngestMetadata(content, filename) {
+  const parsed = parseVaultNote(content, filename);
+  return {
+    title: parsed.title,
+    content: parsed.body,
+    doc_type: parsed.type,
+    tags: parsed.tags.join(', '),
+  };
+}
+
+export function normalizeIngestOptions(options = {}) {
+  if (typeof options === 'string') return { tags: options };
+  if (!options) return {};
+  return options;
+}
+
 export async function ingestFile(filePath) {
   const ext = extname(filePath).toLowerCase();
   const type = TYPE_MAP[ext];
   if (!type) return null;
 
   const filename = basename(filePath);
-  const title = basename(filePath, ext);
+  let title = basename(filePath, ext);
+  let docType = type;
+  let tags = '';
   const stat = statSync(filePath);
 
   // Extract content
@@ -57,6 +76,13 @@ export async function ingestFile(filePath) {
     content = await extractPdfContent(filePath, filename);
   } else {
     content = extractContent(filePath, type, filename);
+    if (type === 'markdown') {
+      const metadata = getMarkdownIngestMetadata(content, filename);
+      title = metadata.title;
+      content = metadata.content;
+      docType = metadata.doc_type;
+      tags = metadata.tags;
+    }
   }
 
   // Copy file to FILES_DIR with timestamp prefix
@@ -69,7 +95,8 @@ export async function ingestFile(filePath) {
     title,
     content,
     source: filename,
-    doc_type: type,
+    doc_type: docType,
+    tags,
     file_path: destPath,
     file_size: stat.size,
   });
@@ -127,7 +154,8 @@ export async function ingestDirectory(dirPath) {
   return { ingested, skipped, errors };
 }
 
-export function ingestText(title, content, { tags, doc_type, source } = {}) {
+export function ingestText(title, content, options = {}) {
+  const { tags, doc_type, source } = normalizeIngestOptions(options);
   return insertDocument({
     title,
     content,

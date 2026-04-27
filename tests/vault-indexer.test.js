@@ -1,6 +1,6 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'fs';
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { scanVault } from '../src/vault/indexer.js';
@@ -12,6 +12,7 @@ describe('scanVault', () => {
     vaultDir = mkdtempSync(join(tmpdir(), 'test-vault-'));
     mkdirSync(join(vaultDir, '05_research'), { recursive: true });
     mkdirSync(join(vaultDir, '.obsidian'), { recursive: true });
+    symlinkSync(join(tmpdir(), 'missing-vault-link'), join(vaultDir, 'broken-link'));
 
     writeFileSync(join(vaultDir, '05_research', 'test.md'), `---
 title: Test Research
@@ -34,5 +35,10 @@ Some research content.`);
     const files = scanVault(vaultDir);
     assert.strictEqual(files.length, 1);
     assert.ok(files[0].endsWith('test.md'));
+  });
+
+  it('should skip broken symlinks without aborting the scan', () => {
+    const files = scanVault(vaultDir);
+    assert.strictEqual(files.length, 1);
   });
 });

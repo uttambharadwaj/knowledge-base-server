@@ -19,6 +19,20 @@ function getVaultPath() {
   return process.env.OBSIDIAN_VAULT_PATH || join(homedir(), '.claude', 'kb-index');
 }
 
+function formatVaultIndexResult(result) {
+  const warning = result.errors?.length ? `; index warnings: ${result.errors.join('; ')}` : '';
+  return `; indexed ${result.indexed} changed, ${result.skipped} unchanged${warning}`;
+}
+
+async function indexVaultForResponse(vaultPath) {
+  try {
+    const result = await indexVault(vaultPath);
+    return { ok: true, ...result, status: formatVaultIndexResult(result) };
+  } catch (error) {
+    return { ok: false, error: error.message, status: `; index failed: ${error.message}` };
+  }
+}
+
 const ADMIN_ONLY_TOOLS = new Set([
   'kb_classify',
   'kb_promote',
@@ -104,7 +118,7 @@ export function getToolDefinitions() {
               return { content: [{ type: 'text', text: JSON.stringify({ skipped: true, reason: 'duplicate_detected', matches: dup.matches }, null, 2) }] };
             }
           } catch { /* embeddings not ready yet — proceed without dedup */ }
-          const doc = ingestText(title, content, tags);
+          const doc = ingestText(title, content, { tags });
           return { content: [{ type: 'text', text: JSON.stringify(doc, null, 2) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
@@ -168,10 +182,10 @@ export function getToolDefinitions() {
 
           writeFileSync(filePath, fm.join('\n') + '\n\n' + content);
 
-          // Index immediately so the note is searchable right away
-          try { await indexVault(vaultPath); } catch { /* non-fatal */ }
+          // Index immediately so the note is searchable right away.
+          const indexResult = await indexVaultForResponse(vaultPath);
 
-          return { content: [{ type: 'text', text: `Note saved to ${folder}/${filename}` }] };
+          return { content: [{ type: 'text', text: `Note saved to ${folder}/${filename}${indexResult.status}` }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
         }
@@ -213,8 +227,8 @@ export function getToolDefinitions() {
         try {
           const vaultPath = getVaultPath();
           const result = captureYouTube({ title, url, transcript, channel, tags }, vaultPath);
-          try { await indexVault(vaultPath); } catch { /* non-fatal */ }
-          return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+          const index = await indexVaultForResponse(vaultPath);
+          return { content: [{ type: 'text', text: JSON.stringify({ ...result, index }) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
         }
@@ -241,8 +255,8 @@ export function getToolDefinitions() {
           } catch { /* proceed without dedup */ }
           const vaultPath = getVaultPath();
           const result = captureWeb({ title, url, content, tags, project }, vaultPath);
-          try { await indexVault(vaultPath); } catch { /* non-fatal */ }
-          return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+          const index = await indexVaultForResponse(vaultPath);
+          return { content: [{ type: 'text', text: JSON.stringify({ ...result, index }) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
         }
@@ -266,8 +280,8 @@ export function getToolDefinitions() {
         try {
           const vaultPath = getVaultPath();
           const result = captureSession({ goal, commands_failed, commands_worked, root_causes, fixes, lessons, project, machine }, vaultPath);
-          try { await indexVault(vaultPath); } catch { /* non-fatal */ }
-          return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+          const index = await indexVaultForResponse(vaultPath);
+          return { content: [{ type: 'text', text: JSON.stringify({ ...result, index }) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
         }
@@ -290,8 +304,8 @@ export function getToolDefinitions() {
         try {
           const vaultPath = getVaultPath();
           const result = captureFix({ title, symptom, cause, resolution, commands, project, stack }, vaultPath);
-          try { await indexVault(vaultPath); } catch { /* non-fatal */ }
-          return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+          const index = await indexVaultForResponse(vaultPath);
+          return { content: [{ type: 'text', text: JSON.stringify({ ...result, index }) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
         }
