@@ -4,7 +4,7 @@ import { join } from 'path';
 import { homedir } from 'os';
 import { searchDocuments, listDocuments, getDocument, getStats, getDb } from './db.js';
 import { ingestText } from './ingest.js';
-import { indexVault } from './vault/indexer.js';
+import { indexVaultFile } from './vault/indexer.js';
 import { captureYouTube } from './capture/youtube.js';
 import { captureWeb } from './capture/web.js';
 import { captureSession, captureFix } from './capture/terminal.js';
@@ -24,9 +24,9 @@ function formatVaultIndexResult(result) {
   return `; indexed ${result.indexed} changed, ${result.skipped} unchanged${warning}`;
 }
 
-async function indexVaultForResponse(vaultPath) {
+async function indexVaultForResponse(vaultPath, vaultFilePath) {
   try {
-    const result = await indexVault(vaultPath);
+    const result = await indexVaultFile(vaultPath, vaultFilePath);
     return { ok: true, ...result, status: formatVaultIndexResult(result) };
   } catch (error) {
     return { ok: false, error: error.message, status: `; index failed: ${error.message}` };
@@ -183,7 +183,7 @@ export function getToolDefinitions() {
           writeFileSync(filePath, fm.join('\n') + '\n\n' + content);
 
           // Index immediately so the note is searchable right away.
-          const indexResult = await indexVaultForResponse(vaultPath);
+          const indexResult = await indexVaultForResponse(vaultPath, `${folder}/${filename}`);
 
           return { content: [{ type: 'text', text: `Note saved to ${folder}/${filename}${indexResult.status}` }] };
         } catch (err) {
@@ -227,7 +227,7 @@ export function getToolDefinitions() {
         try {
           const vaultPath = getVaultPath();
           const result = captureYouTube({ title, url, transcript, channel, tags }, vaultPath);
-          const index = await indexVaultForResponse(vaultPath);
+          const index = await indexVaultForResponse(vaultPath, result.path);
           return { content: [{ type: 'text', text: JSON.stringify({ ...result, index }) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
@@ -255,7 +255,7 @@ export function getToolDefinitions() {
           } catch { /* proceed without dedup */ }
           const vaultPath = getVaultPath();
           const result = captureWeb({ title, url, content, tags, project }, vaultPath);
-          const index = await indexVaultForResponse(vaultPath);
+          const index = await indexVaultForResponse(vaultPath, result.path);
           return { content: [{ type: 'text', text: JSON.stringify({ ...result, index }) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
@@ -280,7 +280,7 @@ export function getToolDefinitions() {
         try {
           const vaultPath = getVaultPath();
           const result = captureSession({ goal, commands_failed, commands_worked, root_causes, fixes, lessons, project, machine }, vaultPath);
-          const index = await indexVaultForResponse(vaultPath);
+          const index = await indexVaultForResponse(vaultPath, result.path);
           return { content: [{ type: 'text', text: JSON.stringify({ ...result, index }) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
@@ -304,7 +304,7 @@ export function getToolDefinitions() {
         try {
           const vaultPath = getVaultPath();
           const result = captureFix({ title, symptom, cause, resolution, commands, project, stack }, vaultPath);
-          const index = await indexVaultForResponse(vaultPath);
+          const index = await indexVaultForResponse(vaultPath, result.path);
           return { content: [{ type: 'text', text: JSON.stringify({ ...result, index }) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };

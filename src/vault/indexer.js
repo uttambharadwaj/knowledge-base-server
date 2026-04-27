@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
-import { join, relative, extname } from 'path';
+import { join, relative, extname, isAbsolute } from 'path';
 import { createHash } from 'crypto';
 import { parseVaultNote } from './parser.js';
 import {
@@ -62,6 +62,48 @@ export async function indexVault(vaultPath, { embeddings = false } = {}) {
   return queuedRun;
 }
 
+export async function indexVaultFile(vaultPath, vaultFilePath, { embeddings = false } = {}) {
+  const queuedRun = indexQueue.then(
+    () => _indexVaultFile(vaultPath, vaultFilePath, { embeddings }),
+    () => _indexVaultFile(vaultPath, vaultFilePath, { embeddings }),
+  );
+  indexQueue = queuedRun.catch(() => {});
+  return queuedRun;
+}
+
+async function _indexVaultFile(vaultPath, vaultFilePath, { embeddings = false } = {}) {
+  const filePath = isAbsolute(vaultFilePath) ? vaultFilePath : join(vaultPath, vaultFilePath);
+  const relPath = relative(vaultPath, filePath);
+  if (relPath.startsWith('..') || isAbsolute(relPath)) {
+    return { indexed: 0, skipped: 0, deleted: 0, embedded: 0, errors: [`${vaultFilePath}: outside vault`], total: 1 };
+  }
+
+  if (extname(filePath).toLowerCase() !== '.md') {
+    return { indexed: 0, skipped: 0, deleted: 0, embedded: 0, errors: [`${relPath}: unsupported file type`], total: 1 };
+  }
+
+  const existing = getVaultFile(relPath);
+  const content = readFileSync(filePath, 'utf-8');
+  const hash = hashContent(content);
+  if (existing?.content_hash === hash) {
+    return { indexed: 0, skipped: 1, deleted: 0, embedded: 0, errors: [], total: 1 };
+  }
+
+  const result = { indexed: 0, skipped: 0, deleted: 0, embedded: 0, errors: [], total: 1 };
+  const embeddingHelpers = embeddings ? await loadEmbeddingHelpers(result.errors) : false;
+  const embedded = await upsertVaultDocument({
+    filePath,
+    relPath,
+    content,
+    hash,
+    embeddings: embeddingHelpers,
+    errors: result.errors,
+  });
+  result.indexed = 1;
+  result.embedded = embedded;
+  return result;
+}
+
 async function _indexVault(vaultPath, { embeddings = false } = {}) {
   const files = scanVault(vaultPath);
   const existingPaths = new Map(getAllVaultPaths().map(r => [r.vault_path, r.content_hash]));
@@ -73,18 +115,7 @@ async function _indexVault(vaultPath, { embeddings = false } = {}) {
   let embedded = 0;
   let errors = [];
 
-  // Lazy-load embeddings only if requested
-  let generateEmbedding, embeddingToBuffer;
-  if (embeddings) {
-    try {
-      const embedModule = await import('../embeddings/embed.js');
-      generateEmbedding = embedModule.generateEmbedding;
-      embeddingToBuffer = embedModule.embeddingToBuffer;
-    } catch (err) {
-      errors.push(`embeddings init: ${err.message}`);
-      embeddings = false;
-    }
-  }
+  const embeddingHelpers = embeddings ? await loadEmbeddingHelpers(errors) : false;
 
   for (const filePath of files) {
     const relPath = relative(vaultPath, filePath);
@@ -100,66 +131,14 @@ async function _indexVault(vaultPath, { embeddings = false } = {}) {
         continue;
       }
 
-      const parsed = parseVaultNote(content, relPath);
-
-      // Check if we already have a document for this vault file
-      const existing = getVaultFile(relPath);
-      let docId;
-
-      if (existing && existing.document_id) {
-        updateDocumentFull(existing.document_id, {
-          title: parsed.title,
-          content: parsed.body,
-          tags: parsed.tags.join(', '),
-          doc_type: parsed.type,
-          source: `vault:${relPath}`,
-          file_path: filePath,
-          file_size: statSync(filePath).size,
-        });
-        docId = existing.document_id;
-      } else {
-        const doc = insertDocument({
-          title: parsed.title,
-          content: parsed.body,
-          source: `vault:${relPath}`,
-          doc_type: parsed.type,
-          tags: parsed.tags.join(', '),
-          file_path: filePath,
-          file_size: statSync(filePath).size,
-        });
-        docId = doc.id;
-      }
-
-      // Update vault_files tracking
-      upsertVaultFile({
-        vault_path: relPath,
-        content_hash: hash,
-        document_id: docId,
-        title: parsed.title,
-        note_type: parsed.type,
-        tags: parsed.tags.join(', '),
-        project: parsed.project,
-        status: parsed.status,
-        source: parsed.source,
-        confidence: parsed.confidence,
-        summary: parsed.frontmatter.summary || null,
-        key_topics: parsed.frontmatter.key_topics || null,
+      embedded += await upsertVaultDocument({
+        filePath,
+        relPath,
+        content,
+        hash,
+        embeddings: embeddingHelpers,
+        errors,
       });
-
-      // Generate embedding if enabled
-      if (embeddings && generateEmbedding) {
-        try {
-          const embedding = await generateEmbedding(parsed.body.slice(0, 2000));
-          const buffer = embeddingToBuffer(embedding);
-          getDb().prepare(`
-            INSERT OR REPLACE INTO embeddings (document_id, vault_path, chunk_index, chunk_text, embedding, dimensions)
-            VALUES (?, ?, 0, ?, ?, ?)
-          `).run(docId, relPath, parsed.body.slice(0, 500), buffer, embedding.length);
-          embedded++;
-        } catch (embErr) {
-          errors.push(`embedding ${relPath}: ${embErr.message}`);
-        }
-      }
 
       indexed++;
     } catch (err) {
@@ -176,4 +155,78 @@ async function _indexVault(vaultPath, { embeddings = false } = {}) {
   }
 
   return { indexed, skipped, deleted, embedded, errors, total: files.length };
+}
+
+async function loadEmbeddingHelpers(errors) {
+  try {
+    const embedModule = await import('../embeddings/embed.js');
+    return {
+      generateEmbedding: embedModule.generateEmbedding,
+      embeddingToBuffer: embedModule.embeddingToBuffer,
+    };
+  } catch (err) {
+    errors.push(`embeddings init: ${err.message}`);
+    return false;
+  }
+}
+
+async function upsertVaultDocument({ filePath, relPath, content, hash, embeddings, errors }) {
+  const parsed = parseVaultNote(content, relPath);
+  const existing = getVaultFile(relPath);
+  let docId;
+
+  if (existing && existing.document_id) {
+    updateDocumentFull(existing.document_id, {
+      title: parsed.title,
+      content: parsed.body,
+      tags: parsed.tags.join(', '),
+      doc_type: parsed.type,
+      source: `vault:${relPath}`,
+      file_path: filePath,
+      file_size: statSync(filePath).size,
+    });
+    docId = existing.document_id;
+  } else {
+    const doc = insertDocument({
+      title: parsed.title,
+      content: parsed.body,
+      source: `vault:${relPath}`,
+      doc_type: parsed.type,
+      tags: parsed.tags.join(', '),
+      file_path: filePath,
+      file_size: statSync(filePath).size,
+    });
+    docId = doc.id;
+  }
+
+  upsertVaultFile({
+    vault_path: relPath,
+    content_hash: hash,
+    document_id: docId,
+    title: parsed.title,
+    note_type: parsed.type,
+    tags: parsed.tags.join(', '),
+    project: parsed.project,
+    status: parsed.status,
+    source: parsed.source,
+    confidence: parsed.confidence,
+    summary: parsed.frontmatter.summary || null,
+    key_topics: parsed.frontmatter.key_topics || null,
+  });
+
+  if (embeddings) {
+    try {
+      const embedding = await embeddings.generateEmbedding(parsed.body.slice(0, 2000));
+      const buffer = embeddings.embeddingToBuffer(embedding);
+      getDb().prepare(`
+        INSERT OR REPLACE INTO embeddings (document_id, vault_path, chunk_index, chunk_text, embedding, dimensions)
+        VALUES (?, ?, 0, ?, ?, ?)
+      `).run(docId, relPath, parsed.body.slice(0, 500), buffer, embedding.length);
+      return 1;
+    } catch (embErr) {
+      errors.push(`embedding ${relPath}: ${embErr.message}`);
+    }
+  }
+
+  return 0;
 }

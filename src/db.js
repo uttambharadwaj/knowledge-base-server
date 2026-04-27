@@ -61,6 +61,10 @@ function initSchema(db) {
       VALUES (new.id, new.title, new.content, new.tags);
     END;
 
+    CREATE INDEX IF NOT EXISTS idx_documents_created_at ON documents(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_documents_type_created_at ON documents(doc_type, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source);
+
     -- Vault file tracking for incremental indexing
     CREATE TABLE IF NOT EXISTS vault_files (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
