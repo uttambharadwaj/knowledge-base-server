@@ -33,6 +33,12 @@ Useful flags:
 - `--hook-event UserPromptSubmit`
 - `--dry-run` (do not advance the reader cursor)
 
+## Gateway-owned hook delivery
+
+`bus-session register <channel> --reader <name> --agent <agent> --adapter hook` is the preferred new-session setup. It creates a durable `bus_sessions` row for `bus-gateway` and writes the same workspace binding used by `bus-hook-current`.
+
+`bus-gateway --serve` can then watch wake-worthy messages and write pending digest files before the next hook fires. This still is not a true host-level interrupt; it makes delivery ownership explicit and observable while preserving the hook boundary.
+
 ## Generic workspace binding
 
 Fixed-channel hook commands were only a proof of concept. The generalized flow is:

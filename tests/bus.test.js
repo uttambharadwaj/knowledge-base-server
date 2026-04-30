@@ -7,6 +7,8 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createHash } from 'crypto';
 import { closeBusDb } from '../src/bus/db.js';
+import { listBusSessions, registerBusSession, runBusGatewayOnce } from '../src/bus/gateway.js';
+import { readBusPending } from '../src/bus/pending.js';
 import {
   formatBusNotificationDigest,
   onBusMessage,
@@ -435,6 +437,100 @@ describe('message bus service', () => {
     assert.strictEqual(status.readers[0].reader, 'claude:architect');
     assert.strictEqual(status.readers[0].unread_notifications, 1);
     assert.strictEqual(status.participants[0].last_heartbeat.protocol.step, '1/2');
+  });
+
+  it('registers gateway sessions and writes hook pending digests for wake-worthy mail', () => {
+    const home = makeBusHome();
+    const session = registerBusSession({
+      channel: 'ws:gateway',
+      reader: 'claude:architect',
+      agent: 'claude',
+      adapter: 'hook',
+      cwd: process.cwd(),
+    });
+
+    sendBusMessage({
+      channel: 'ws:gateway',
+      sender: 'codex:implementer',
+      kind: 'heartbeat',
+      message: 'working quietly',
+    });
+    sendBusMessage({
+      channel: 'ws:gateway',
+      sender: 'codex:implementer',
+      kind: 'question',
+      message: 'Need review',
+      recipient: 'claude:architect',
+      expects_reply: true,
+    });
+
+    const result = runBusGatewayOnce({ channel: 'ws:gateway' });
+    const pending = readBusPending({ agent: 'claude', cwd: process.cwd() });
+
+    assert.strictEqual(listBusSessions({ channel: 'ws:gateway' })[0].id, session.id);
+    assert.strictEqual(result.delivered, 1);
+    assert.strictEqual(result.deliveries[0].status, 'pending_digest');
+    assert.strictEqual(result.deliveries[0].message_id, 2);
+    assert.strictEqual(pending.total_new, 2);
+    assert.match(pending.digest, /Need review/);
+    assert.match(pending.digest, /working quietly/);
+
+    const second = runBusGatewayOnce({ channel: 'ws:gateway' });
+    assert.deepStrictEqual(second.deliveries, []);
+    assert.strictEqual(readBusNotifications({ channel: 'ws:gateway', reader: 'claude:architect' }).total_new, 2);
+    assert.strictEqual(home, process.env.KB_BUS_HOME);
+  });
+
+  it('CLI gateway registers sessions and records unsupported adapter deliveries', async () => {
+    const home = makeBusHome();
+
+    const registered = await execFileAsync('node', [
+      'bin/bus-session.js',
+      'register',
+      'ws:gateway-cli',
+      '--reader',
+      'codex:implementer',
+      '--agent',
+      'codex',
+      '--adapter',
+      'noop',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    const session = JSON.parse(registered.stdout);
+    assert.strictEqual(session.adapter, 'noop');
+
+    sendBusMessage({
+      channel: 'ws:gateway-cli',
+      sender: 'claude:architect',
+      kind: 'control',
+      message: 'pause',
+      recipient: 'codex:implementer',
+    });
+
+    const gateway = await execFileAsync('node', [
+      'bin/bus-gateway.js',
+      'ws:gateway-cli',
+      '--once',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    const gatewayJson = JSON.parse(gateway.stdout);
+    assert.strictEqual(gatewayJson.skipped, 1);
+    assert.strictEqual(gatewayJson.deliveries[0].reason, 'noop_adapter');
+
+    const deliveries = await execFileAsync('node', [
+      'bin/bus-session.js',
+      'deliveries',
+      '--channel',
+      'ws:gateway-cli',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    assert.strictEqual(JSON.parse(deliveries.stdout)[0].session_id, session.id);
   });
 
   it('CLI reader tracks cursor by reader identity', async () => {

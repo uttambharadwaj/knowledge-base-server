@@ -96,6 +96,42 @@ function initSchema(database) {
 
     CREATE INDEX IF NOT EXISTS idx_bus_readers_channel
       ON bus_readers(channel);
+
+    CREATE TABLE IF NOT EXISTS bus_sessions (
+      id TEXT PRIMARY KEY,
+      channel TEXT NOT NULL,
+      reader TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      adapter TEXT NOT NULL DEFAULT 'hook',
+      cwd TEXT NOT NULL,
+      tmux_pane TEXT,
+      acp_session_id TEXT,
+      pid INTEGER,
+      status TEXT NOT NULL DEFAULT 'registered',
+      last_seen_at TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_bus_sessions_channel
+      ON bus_sessions(channel, reader);
+
+    CREATE TABLE IF NOT EXISTS bus_deliveries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      message_id INTEGER NOT NULL,
+      session_id TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      reader TEXT NOT NULL,
+      adapter TEXT NOT NULL,
+      status TEXT NOT NULL,
+      reason TEXT,
+      delivered_at TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(message_id, session_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_bus_deliveries_session
+      ON bus_deliveries(session_id, message_id);
   `);
 
   addColumnIfMissing(database, 'bus_messages', 'thread', 'thread TEXT');

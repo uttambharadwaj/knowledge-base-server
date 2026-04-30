@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { listBusSessions, registerBusSession, runBusGatewayOnce } from './gateway.js';
 import { readBusInbox, readBusStatus, sendBusMessage } from './service.js';
 
 function ok(payload) {
@@ -77,6 +78,58 @@ export function getBusToolDefinitions() {
       handler: async ({ channel, reader, wait, timeout_ms, limit, peek }) => {
         try {
           return ok(await readBusInbox({ channel, reader, wait, timeout_ms, limit, peek }));
+        } catch (error) {
+          return fail(error);
+        }
+      },
+    },
+
+    {
+      name: 'bus_session_register',
+      description: 'Register the current parent agent session as a routable recipient for the local bus gateway.',
+      schema: {
+        channel: z.string().describe('Workstream channel'),
+        reader: z.string().describe('Stable reader identity (e.g. claude:architect, codex:implementer)'),
+        agent: z.string().describe('Agent host (claude, codex, gemini, service)'),
+        adapter: z.string().optional().default('hook').describe('Delivery adapter. Current safe default is hook; noop is useful for tests.'),
+        cwd: z.string().optional().describe('Workspace root for hook pending files'),
+        id: z.string().optional().describe('Optional stable session id'),
+      },
+      handler: async ({ channel, reader, agent, adapter, cwd, id }) => {
+        try {
+          return ok(registerBusSession({ channel, reader, agent, adapter, cwd, id }));
+        } catch (error) {
+          return fail(error);
+        }
+      },
+    },
+
+    {
+      name: 'bus_sessions',
+      description: 'List registered bus sessions known to the local bus gateway.',
+      schema: {
+        channel: z.string().optional().describe('Optional channel filter'),
+        reader: z.string().optional().describe('Optional reader filter'),
+      },
+      handler: async ({ channel, reader }) => {
+        try {
+          return ok(listBusSessions({ channel, reader }));
+        } catch (error) {
+          return fail(error);
+        }
+      },
+    },
+
+    {
+      name: 'bus_gateway_once',
+      description: 'Run one local bus-gateway delivery pass. This writes pending hook digests for registered sessions without consuming messages.',
+      schema: {
+        channel: z.string().optional().describe('Optional channel filter'),
+        limit: z.number().optional().default(50).describe('Maximum candidate messages per session'),
+      },
+      handler: async ({ channel, limit }) => {
+        try {
+          return ok(runBusGatewayOnce({ channel, limit }));
         } catch (error) {
           return fail(error);
         }

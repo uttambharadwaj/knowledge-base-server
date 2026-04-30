@@ -17,6 +17,13 @@ import {
   readBusStatus,
   sendBusMessage,
 } from './service.js';
+import {
+  listBusDeliveries,
+  listBusSessions,
+  registerBusSession,
+  runBusGatewayLoop,
+  runBusGatewayOnce,
+} from './gateway.js';
 
 function readHookInput() {
   if (process.stdin.isTTY) return {};
@@ -212,6 +219,85 @@ export async function runBusStatusCli(args) {
   }
 
   printJson(readBusStatus({ channel, readers }));
+}
+
+export async function runBusSessionCli(args) {
+  const command = args[0];
+  const rest = args.slice(1);
+  if (command === 'list') {
+    const channel = readFlag(rest, '--channel');
+    const reader = readFlag(rest, '--reader');
+    const positional = removeFlags(rest, ['--channel', '--reader']);
+    printJson(listBusSessions({ channel: channel ?? positional[0], reader }));
+    return;
+  }
+
+  if (command === 'register') {
+    const reader = readFlag(rest, '--reader');
+    const agent = readFlag(rest, '--agent');
+    const adapter = readFlag(rest, '--adapter', 'hook');
+    const cwd = readFlag(rest, '--cwd', process.cwd());
+    const id = readFlag(rest, '--id');
+    const tmux_pane = readFlag(rest, '--tmux-pane');
+    const acp_session_id = readFlag(rest, '--acp-session-id');
+    const pid = readFlag(rest, '--pid');
+    const status = readFlag(rest, '--status', 'registered');
+    const positional = removeFlags(rest, [
+      '--reader', '--agent', '--adapter', '--cwd', '--id', '--tmux-pane', '--acp-session-id', '--pid', '--status',
+    ]);
+    const [channel] = positional;
+
+    if (!channel || !reader || !agent) {
+      console.error('Usage: bus-session register <channel> --reader <name> --agent <claude|codex|gemini> [--adapter hook|noop] [--cwd <path>] [--id <session-id>]');
+      process.exit(1);
+    }
+
+    printJson(registerBusSession({
+      id,
+      channel,
+      reader,
+      agent,
+      adapter,
+      cwd,
+      tmux_pane,
+      acp_session_id,
+      pid,
+      status,
+    }));
+    return;
+  }
+
+  if (command === 'deliveries') {
+    printJson(listBusDeliveries({
+      channel: readFlag(rest, '--channel'),
+      session_id: readFlag(rest, '--session-id'),
+    }));
+    return;
+  }
+
+  console.error('Usage: bus-session register <channel> --reader <name> --agent <agent> [--adapter hook|noop] | bus-session list [channel] | bus-session deliveries [--channel <channel>] [--session-id <id>]');
+  process.exit(1);
+}
+
+export async function runBusGatewayCli(args) {
+  const channel = readFlag(args, '--channel');
+  const interval_ms = readFlag(args, '--interval-ms', '1000');
+  const once = args.includes('--once');
+  const serve = args.includes('--serve');
+  const positional = removeFlags(args, ['--channel', '--interval-ms'], ['--once', '--serve']);
+  const targetChannel = channel ?? positional[0];
+
+  if (once) {
+    printJson(runBusGatewayOnce({ channel: targetChannel }));
+    return;
+  }
+
+  if (!serve) {
+    console.error('Usage: bus-gateway [--channel <channel>] --once | --serve [--interval-ms <ms>]');
+    process.exit(1);
+  }
+
+  await runBusGatewayLoop({ channel: targetChannel, interval_ms });
 }
 
 export async function runBusReadCli(args) {

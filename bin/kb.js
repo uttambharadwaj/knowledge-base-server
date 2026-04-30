@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // bin/kb.js — CLI entry point
-// Commands: start, stop, mcp, register, ingest <path>, search <query>, status, setup, bus-send, bus-read, bus-status, bus-hook, bus-bind, bus-unbind, bus-hook-current, bus-notifier
+// Commands: start, stop, mcp, register, ingest <path>, search <query>, status, setup, bus-send, bus-read, bus-status, bus-session, bus-gateway, bus-hook, bus-bind, bus-unbind, bus-hook-current, bus-notifier
 
 import { lockPreferredNodeRuntime } from '../src/cli/runtime-node.js';
 import 'dotenv/config';
@@ -21,6 +21,8 @@ const commands = {
   'bus-send': () => import('../src/bus/cli.js').then(m => m.runBusSendCli(args)),
   'bus-read': () => import('../src/bus/cli.js').then(m => m.runBusReadCli(args)),
   'bus-status': () => import('../src/bus/cli.js').then(m => m.runBusStatusCli(args)),
+  'bus-session': () => import('../src/bus/cli.js').then(m => m.runBusSessionCli(args)),
+  'bus-gateway': () => import('../src/bus/cli.js').then(m => m.runBusGatewayCli(args)),
   'bus-hook': () => import('../src/bus/cli.js').then(m => m.runBusHookCli(args)),
   'bus-bind': () => import('../src/bus/cli.js').then(m => m.runBusBindCli(args)),
   'bus-unbind': () => import('../src/bus/cli.js').then(m => m.runBusUnbindCli(args)),
@@ -89,6 +91,8 @@ Commands:
   bus-send           Send a local message bus message
   bus-read           Read messages using a stored per-reader cursor
   bus-status         Show channel readers, backlog, heartbeats, and latest control
+  bus-session        Register/list routable bus sessions
+  bus-gateway        Deliver important bus messages to registered sessions
   bus-hook           Emit hook-friendly digests for unread bus messages
   bus-bind           Add/list workspace bus subscriptions for an agent
   bus-unbind         Clear one or all workspace bus subscriptions for an agent

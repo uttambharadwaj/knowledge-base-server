@@ -6,7 +6,7 @@ The knowledge-base MCP server now includes a **local-only message bus** for agen
 
 - MCP tools: `bus_send`, `bus_read`, `bus_status`
 - MCP resource template: `bus://{channel}`
-- CLI shims: `bus-send`, `bus-read`, `bus-status`, `bus-hook`, `bus-bind` / `bus-unbind`, `bus-hook-current`, `bus-autobind`
+- CLI shims: `bus-send`, `bus-read`, `bus-status`, `bus-session`, `bus-gateway`, `bus-hook`, `bus-bind` / `bus-unbind`, `bus-hook-current`, `bus-autobind`
 - Shared append-only SQLite storage at `~/.claude/bus/bus.db`
 - Typed envelope columns on `bus_messages`: `thread`, `reply_to`, `recipient`, `deadline`, `expects_reply` (all first-class `bus_send` params)
 - Presence folded into `bus_readers` (`last_hook_at`, `capabilities_json`) — refreshed on every hook fire
@@ -199,6 +199,39 @@ bus-status ws:pf-1884 --reader claude:architect --reader codex:implementer
 ```
 
 `bus-status` reports unread backlog, hook-derived presence (`live`, `stale`, `unknown`), the latest heartbeat/status per participant, and the latest `control` message. This makes "Claude is asleep" vs "Claude has backlog" vs "Claude is actively working" visible.
+
+### Gateway sessions and delivery
+
+The bus itself remains durable memory; `bus-gateway` is the local delivery owner. Register each parent session once, then run gateway passes to create hook-pending deliveries for wake-worthy traffic:
+
+```bash
+bus-session register ws:pf-1884 \
+  --reader codex:implementer \
+  --agent codex \
+  --adapter hook \
+  --cwd "$PWD"
+
+bus-session register ws:pf-1884 \
+  --reader claude:architect \
+  --agent claude \
+  --adapter hook \
+  --cwd "$PWD"
+
+bus-gateway ws:pf-1884 --once
+# or keep it running locally:
+bus-gateway --channel ws:pf-1884 --serve --interval-ms 1000
+```
+
+`bus-session register` stores a row in `bus_sessions`. For `adapter=hook`, it also writes the normal workspace binding so existing `bus-hook-current --pending-only` hooks can surface the gateway's pending digest.
+
+`bus-gateway` records attempted delivery in `bus_deliveries` and only routes attention-worthy messages by default:
+
+- direct `recipient` messages
+- `question` / `control` / `announce` / `handoff` / `blocked`
+- `expects_reply=true`
+- metadata `needs_attention=true`
+
+Heartbeats and ordinary chatter stay in the log but do not wake peers by themselves. Current production-safe adapter is `hook`; `noop` is for tests. PTY/tmux injection is intentionally not implemented here because prompt injection into a live terminal misattributes messages and can interrupt tool calls.
 
 ### Polling pattern
 
