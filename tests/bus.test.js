@@ -1,12 +1,13 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createHash } from 'crypto';
 import { closeBusDb } from '../src/bus/db.js';
+import { listBusRuns, registerBusAgent, runBusAgentDaemonOnce } from '../src/bus/agentd.js';
 import { listBusSessions, registerBusSession, runBusGatewayOnce } from '../src/bus/gateway.js';
 import { readBusPending } from '../src/bus/pending.js';
 import {
@@ -36,6 +37,7 @@ afterEach(() => {
   delete process.env.KB_BUS_HOME;
   delete process.env.KB_BUS_DB_PATH;
   delete process.env.KB_BUS_RETENTION_MESSAGES;
+  delete process.env.BUS_AGENT_TEST_OUT;
   while (tempDirs.length) rmSync(tempDirs.pop(), { recursive: true, force: true });
 });
 
@@ -531,6 +533,100 @@ describe('message bus service', () => {
       env: { ...process.env, KB_BUS_HOME: home },
     });
     assert.strictEqual(JSON.parse(deliveries.stdout)[0].session_id, session.id);
+  });
+
+  it('agent daemon launches registered exec workers for directed tasks', async () => {
+    const home = makeBusHome();
+    const promptPath = join(home, 'prompt.txt');
+    process.env.BUS_AGENT_TEST_OUT = promptPath;
+    const script = 'require("fs").writeFileSync(process.env.BUS_AGENT_TEST_OUT, process.argv[1])';
+
+    const agent = registerBusAgent({
+      channel: 'ws:agentd',
+      reader: 'codex:implementer',
+      agent: 'codex',
+      adapter: 'exec',
+      cwd: process.cwd(),
+      command: process.execPath,
+      args: ['-e', script, '{prompt}'],
+    });
+
+    sendBusMessage({
+      channel: 'ws:agentd',
+      sender: 'claude:architect',
+      kind: 'task',
+      message: 'Inspect the current diff and report risks.',
+      recipient: 'codex:implementer',
+    });
+
+    const result = await runBusAgentDaemonOnce({ channel: 'ws:agentd' });
+    const runs = listBusRuns({ channel: 'ws:agentd', agent_id: agent.id });
+    const prompt = readFileSync(promptPath, 'utf8');
+
+    assert.strictEqual(result.launched, 1);
+    assert.strictEqual(result.completed, 1);
+    assert.strictEqual(runs[0].status, 'completed');
+    assert.match(prompt, /ws:agentd/);
+    assert.match(prompt, /Inspect the current diff/);
+
+    const second = await runBusAgentDaemonOnce({ channel: 'ws:agentd' });
+    assert.strictEqual(second.launched, 0);
+  });
+
+  it('CLI agent daemon registers workers and records runs', async () => {
+    const home = makeBusHome();
+
+    const registered = await execFileAsync('node', [
+      'bin/bus-agent.js',
+      'register',
+      'ws:agentd-cli',
+      '--reader',
+      'claude:architect',
+      '--agent',
+      'claude',
+      '--adapter',
+      'exec',
+      '--command',
+      process.execPath,
+      '--args-json',
+      JSON.stringify(['-e', 'process.exit(0)', '{prompt}']),
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    const agent = JSON.parse(registered.stdout);
+    assert.strictEqual(agent.reader, 'claude:architect');
+
+    sendBusMessage({
+      channel: 'ws:agentd-cli',
+      sender: 'codex:implementer',
+      kind: 'question',
+      message: 'Review this plan?',
+      recipient: 'claude:architect',
+      expects_reply: true,
+    });
+
+    const daemon = await execFileAsync('node', [
+      'bin/bus-agentd.js',
+      'ws:agentd-cli',
+      '--once',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    const daemonJson = JSON.parse(daemon.stdout);
+    assert.strictEqual(daemonJson.completed, 1);
+
+    const runs = await execFileAsync('node', [
+      'bin/bus-agent.js',
+      'runs',
+      '--channel',
+      'ws:agentd-cli',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    assert.strictEqual(JSON.parse(runs.stdout)[0].agent_id, agent.id);
   });
 
   it('CLI reader tracks cursor by reader identity', async () => {

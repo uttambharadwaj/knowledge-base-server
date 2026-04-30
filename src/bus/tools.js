@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { listBusAgents, registerBusAgent, runBusAgentDaemonOnce } from './agentd.js';
 import { listBusSessions, registerBusSession, runBusGatewayOnce } from './gateway.js';
 import { readBusInbox, readBusStatus, sendBusMessage } from './service.js';
 
@@ -130,6 +131,62 @@ export function getBusToolDefinitions() {
       handler: async ({ channel, limit }) => {
         try {
           return ok(runBusGatewayOnce({ channel, limit }));
+        } catch (error) {
+          return fail(error);
+        }
+      },
+    },
+
+    {
+      name: 'bus_agent_register',
+      description: 'Register a local executable worker that the bus agent daemon may launch for directed tasks.',
+      schema: {
+        channel: z.string().describe('Workstream channel'),
+        reader: z.string().describe('Stable worker identity (e.g. codex:implementer, claude:architect)'),
+        agent: z.string().describe('Agent host/command family (codex, claude, gemini, service)'),
+        adapter: z.string().optional().default('exec').describe('Current supported runner adapter is exec'),
+        cwd: z.string().optional().describe('Working directory for launched worker'),
+        command: z.string().optional().describe('Executable command. Defaults to agent name.'),
+        args: z.array(z.string()).optional().describe('Command args. Use {prompt} placeholder for the bootstrap prompt.'),
+        prompt_template: z.string().optional().describe('Optional bootstrap prompt template'),
+        id: z.string().optional().describe('Optional stable agent id'),
+      },
+      handler: async ({ channel, reader, agent, adapter, cwd, command, args, prompt_template, id }) => {
+        try {
+          return ok(registerBusAgent({ channel, reader, agent, adapter, cwd, command, args, prompt_template, id }));
+        } catch (error) {
+          return fail(error);
+        }
+      },
+    },
+
+    {
+      name: 'bus_agents',
+      description: 'List local executable workers registered for the bus agent daemon.',
+      schema: {
+        channel: z.string().optional().describe('Optional channel filter'),
+        reader: z.string().optional().describe('Optional reader filter'),
+      },
+      handler: async ({ channel, reader }) => {
+        try {
+          return ok(listBusAgents({ channel, reader }));
+        } catch (error) {
+          return fail(error);
+        }
+      },
+    },
+
+    {
+      name: 'bus_agentd_once',
+      description: 'Run one local agent-daemon pass. This launches registered exec workers for wake-worthy bus tasks.',
+      schema: {
+        channel: z.string().optional().describe('Optional channel filter'),
+        limit: z.number().optional().default(50).describe('Maximum candidate messages per agent'),
+        dry_run: z.boolean().optional().default(false).describe('Return candidates without launching workers'),
+      },
+      handler: async ({ channel, limit, dry_run }) => {
+        try {
+          return ok(await runBusAgentDaemonOnce({ channel, limit, dry_run }));
         } catch (error) {
           return fail(error);
         }

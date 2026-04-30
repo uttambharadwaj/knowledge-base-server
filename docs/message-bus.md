@@ -6,7 +6,7 @@ The knowledge-base MCP server now includes a **local-only message bus** for agen
 
 - MCP tools: `bus_send`, `bus_read`, `bus_status`
 - MCP resource template: `bus://{channel}`
-- CLI shims: `bus-send`, `bus-read`, `bus-status`, `bus-session`, `bus-gateway`, `bus-hook`, `bus-bind` / `bus-unbind`, `bus-hook-current`, `bus-autobind`
+- CLI shims: `bus-send`, `bus-read`, `bus-status`, `bus-session`, `bus-gateway`, `bus-agent`, `bus-agentd`, `bus-hook`, `bus-bind` / `bus-unbind`, `bus-hook-current`, `bus-autobind`
 - Shared append-only SQLite storage at `~/.claude/bus/bus.db`
 - Typed envelope columns on `bus_messages`: `thread`, `reply_to`, `recipient`, `deadline`, `expects_reply` (all first-class `bus_send` params)
 - Presence folded into `bus_readers` (`last_hook_at`, `capabilities_json`) — refreshed on every hook fire
@@ -232,6 +232,32 @@ bus-gateway --channel ws:pf-1884 --serve --interval-ms 1000
 - metadata `needs_attention=true`
 
 Heartbeats and ordinary chatter stay in the log but do not wake peers by themselves. Current production-safe adapter is `hook`; `noop` is for tests. PTY/tmux injection is intentionally not implemented here because prompt injection into a live terminal misattributes messages and can interrupt tool calls.
+
+### Executable worker daemon
+
+For OpenClaw-style async execution, keep the bus as durable memory and let `bus-agentd` own process launch. Register disposable workers that can be started when a directed task/question arrives:
+
+```bash
+bus-agent register ws:pf-1884 \
+  --reader codex:implementer \
+  --agent codex \
+  --adapter exec \
+  --cwd "$PWD" \
+  --command codex \
+  --arg "{prompt}"
+
+bus-agent register ws:pf-1884 \
+  --reader claude:architect \
+  --agent claude \
+  --adapter exec \
+  --cwd "$PWD" \
+  --command claude \
+  --arg "{prompt}"
+
+bus-agentd --channel ws:pf-1884 --serve --interval-ms 1000
+```
+
+`bus-agentd` watches wake-worthy bus messages, launches the matching executable once per triggering message, and records outcomes in `bus_runs`. Workers receive a bootstrap prompt containing the channel, reader, triggering message, and instruction to read/post via the bus. This is the preferred "push-like" path for asleep agents because it starts a fresh worker instead of injecting into an arbitrary running terminal.
 
 ### Polling pattern
 

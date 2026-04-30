@@ -132,6 +132,51 @@ function initSchema(database) {
 
     CREATE INDEX IF NOT EXISTS idx_bus_deliveries_session
       ON bus_deliveries(session_id, message_id);
+
+    CREATE TABLE IF NOT EXISTS bus_agents (
+      id TEXT PRIMARY KEY,
+      channel TEXT NOT NULL,
+      reader TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      adapter TEXT NOT NULL DEFAULT 'exec',
+      cwd TEXT NOT NULL,
+      command TEXT NOT NULL,
+      args_json TEXT NOT NULL DEFAULT '[]',
+      prompt_template TEXT,
+      max_concurrency INTEGER NOT NULL DEFAULT 1,
+      cooldown_ms INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'enabled',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_bus_agents_channel
+      ON bus_agents(channel, reader);
+
+    CREATE TABLE IF NOT EXISTS bus_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      agent_id TEXT NOT NULL,
+      trigger_message_id INTEGER NOT NULL,
+      channel TEXT NOT NULL,
+      reader TEXT NOT NULL,
+      status TEXT NOT NULL,
+      pid INTEGER,
+      command TEXT,
+      stdout TEXT,
+      stderr TEXT,
+      exit_code INTEGER,
+      error TEXT,
+      started_at TEXT,
+      completed_at TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(agent_id, trigger_message_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_bus_runs_agent_status
+      ON bus_runs(agent_id, status);
+
+    CREATE INDEX IF NOT EXISTS idx_bus_runs_channel
+      ON bus_runs(channel, id);
   `);
 
   addColumnIfMissing(database, 'bus_messages', 'thread', 'thread TEXT');

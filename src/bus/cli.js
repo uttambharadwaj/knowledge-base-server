@@ -24,6 +24,13 @@ import {
   runBusGatewayLoop,
   runBusGatewayOnce,
 } from './gateway.js';
+import {
+  listBusAgents,
+  listBusRuns,
+  registerBusAgent,
+  runBusAgentDaemonLoop,
+  runBusAgentDaemonOnce,
+} from './agentd.js';
 
 function readHookInput() {
   if (process.stdin.isTTY) return {};
@@ -50,6 +57,20 @@ function readFlag(args, name, fallback = undefined) {
   const arg = args[index];
   if (arg.includes('=')) return arg.split('=').slice(1).join('=');
   return args[index + 1] ?? fallback;
+}
+
+function readRepeatedFlag(args, name) {
+  const values = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const current = args[i];
+    if (current === name) {
+      if (args[i + 1] !== undefined) values.push(args[i + 1]);
+      i += 1;
+    } else if (current.startsWith(`${name}=`)) {
+      values.push(current.split('=').slice(1).join('='));
+    }
+  }
+  return values;
 }
 
 function removeFlags(args, names, booleanNames = []) {
@@ -298,6 +319,94 @@ export async function runBusGatewayCli(args) {
   }
 
   await runBusGatewayLoop({ channel: targetChannel, interval_ms });
+}
+
+export async function runBusAgentCli(args) {
+  const commandName = args[0];
+  const rest = args.slice(1);
+  if (commandName === 'list') {
+    const channel = readFlag(rest, '--channel');
+    const reader = readFlag(rest, '--reader');
+    const positional = removeFlags(rest, ['--channel', '--reader']);
+    printJson(listBusAgents({ channel: channel ?? positional[0], reader }));
+    return;
+  }
+
+  if (commandName === 'runs') {
+    printJson(listBusRuns({
+      channel: readFlag(rest, '--channel'),
+      agent_id: readFlag(rest, '--agent-id'),
+    }));
+    return;
+  }
+
+  if (commandName === 'register') {
+    const reader = readFlag(rest, '--reader');
+    const agent = readFlag(rest, '--agent');
+    const adapter = readFlag(rest, '--adapter', 'exec');
+    const cwd = readFlag(rest, '--cwd', process.cwd());
+    const id = readFlag(rest, '--id');
+    const command = readFlag(rest, '--command');
+    const args_json = readFlag(rest, '--args-json');
+    const argsList = readRepeatedFlag(rest, '--arg');
+    const prompt_template = readFlag(rest, '--prompt-template');
+    const max_concurrency = readFlag(rest, '--max-concurrency', '1');
+    const cooldown_ms = readFlag(rest, '--cooldown-ms', '0');
+    const status = readFlag(rest, '--status', 'enabled');
+    const positional = removeFlags(rest, [
+      '--reader', '--agent', '--adapter', '--cwd', '--id', '--command', '--args-json',
+      '--arg', '--prompt-template', '--max-concurrency', '--cooldown-ms', '--status',
+    ]);
+    const [channel] = positional;
+
+    if (!channel || !reader || !agent) {
+      console.error('Usage: bus-agent register <channel> --reader <name> --agent <claude|codex> [--command <cmd>] [--arg <arg>...] [--args-json <json-array>]');
+      process.exit(1);
+    }
+
+    printJson(registerBusAgent({
+      id,
+      channel,
+      reader,
+      agent,
+      adapter,
+      cwd,
+      command,
+      args: argsList,
+      args_json,
+      prompt_template,
+      max_concurrency,
+      cooldown_ms,
+      status,
+    }));
+    return;
+  }
+
+  console.error('Usage: bus-agent register <channel> --reader <name> --agent <agent> [--command <cmd>] [--arg <arg>...] | bus-agent list [channel] | bus-agent runs [--channel <channel>] [--agent-id <id>]');
+  process.exit(1);
+}
+
+export async function runBusAgentdCli(args) {
+  const channel = readFlag(args, '--channel');
+  const interval_ms = readFlag(args, '--interval-ms', '1000');
+  const limit = readFlag(args, '--limit', '50');
+  const once = args.includes('--once');
+  const dry_run = args.includes('--dry-run');
+  const serve = args.includes('--serve');
+  const positional = removeFlags(args, ['--channel', '--interval-ms', '--limit'], ['--once', '--serve', '--dry-run']);
+  const targetChannel = channel ?? positional[0];
+
+  if (once || dry_run) {
+    printJson(await runBusAgentDaemonOnce({ channel: targetChannel, limit, dry_run }));
+    return;
+  }
+
+  if (!serve) {
+    console.error('Usage: bus-agentd [--channel <channel>] --once | --dry-run | --serve [--interval-ms <ms>]');
+    process.exit(1);
+  }
+
+  await runBusAgentDaemonLoop({ channel: targetChannel, interval_ms });
 }
 
 export async function runBusReadCli(args) {

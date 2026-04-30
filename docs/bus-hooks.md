@@ -39,6 +39,8 @@ Useful flags:
 
 `bus-gateway --serve` can then watch wake-worthy messages and write pending digest files before the next hook fires. This still is not a true host-level interrupt; it makes delivery ownership explicit and observable while preserving the hook boundary.
 
+For asleep/offline agents, use `bus-agent register ... --adapter exec` plus `bus-agentd --serve`. That path starts a fresh Codex/Claude worker for a directed bus task instead of trying to push text into an arbitrary live terminal.
+
 ## Generic workspace binding
 
 Fixed-channel hook commands were only a proof of concept. The generalized flow is:
