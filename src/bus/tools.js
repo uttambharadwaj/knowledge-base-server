@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { readBusInbox, sendBusMessage } from './service.js';
+import { readBusInbox, readBusStatus, sendBusMessage } from './service.js';
 
 function ok(payload) {
   return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
@@ -18,14 +18,14 @@ export function getBusToolDefinitions() {
         channel: z.string().describe('Free-form channel ID (e.g. ticket:PF-1884, session:1234, swarm:frontend)'),
         sender: z.string().describe('Sender label (e.g. codex, claude, gemini, deploy-watcher)'),
         message: z.string().describe('Markdown message body'),
-        kind: z.string().optional().default('message').describe('Message kind (e.g. message, result, status, error, handoff)'),
+        kind: z.string().optional().default('message').describe('Message kind (e.g. message, sync, heartbeat, status, question, decision, handoff, artifact, ack, control, blocked, done)'),
         thread: z.string().optional().describe('Logical thread/correlation label'),
         reply_to: z.number().optional().describe('Message id being replied to'),
         recipient: z.string().optional().describe('Directed recipient reader id, or "*" for broadcast'),
         to_reader: z.string().optional().describe('Deprecated alias for recipient'),
         deadline: z.string().optional().describe('Optional ISO-8601 deadline'),
         expects_reply: z.boolean().optional().describe('Whether the sender expects a reply'),
-        metadata_json: z.string().optional().describe('Optional JSON metadata string'),
+        metadata_json: z.string().optional().describe('Optional JSON metadata string. Protocol hints may include status, step, files_touched, diff_since_last_ack, ack_decision, ack_message_id, control_command, tests, risk.'),
       },
       handler: async ({ channel, sender, message, kind, thread, reply_to, recipient, to_reader, deadline, expects_reply, metadata_json }) => {
         try {
@@ -41,6 +41,22 @@ export function getBusToolDefinitions() {
             expects_reply,
             metadata_json,
           }));
+        } catch (error) {
+          return fail(error);
+        }
+      },
+    },
+
+    {
+      name: 'bus_status',
+      description: 'Inspect a local bus channel: readers, unread backlog, latest heartbeat/status per participant, and latest control message. Use when diagnosing silent peers or coordination drift.',
+      schema: {
+        channel: z.string().describe('Channel ID'),
+        readers: z.array(z.string()).optional().default([]).describe('Optional reader identities to include even if they have not read or hooked yet'),
+      },
+      handler: async ({ channel, readers }) => {
+        try {
+          return ok(readBusStatus({ channel, readers }));
         } catch (error) {
           return fail(error);
         }

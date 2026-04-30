@@ -5,12 +5,15 @@
   "type": "module",
   "bin": {
     "kb": "./bin/kb.js",
+    "bus-autobind": "./bin/bus-autobind.js",
     "bus-bind": "./bin/bus-bind.js",
     "bus-hook-current": "./bin/bus-hook-current.js",
     "bus-send": "./bin/bus-send.js",
     "bus-unbind": "./bin/bus-unbind.js",
     "bus-read": "./bin/bus-read.js",
-    "bus-hook": "./bin/bus-hook.js"
+    "bus-status": "./bin/bus-status.js",
+    "bus-hook": "./bin/bus-hook.js",
+    "bus-notifier": "./bin/bus-notifier.js"
   },
   "main": "./src/index.js",
   "engines": {

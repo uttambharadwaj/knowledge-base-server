@@ -14,6 +14,7 @@ import {
   formatBusNotificationDigest,
   readBusInbox,
   readBusNotifications,
+  readBusStatus,
   sendBusMessage,
 } from './service.js';
 
@@ -44,10 +45,13 @@ function readFlag(args, name, fallback = undefined) {
   return args[index + 1] ?? fallback;
 }
 
-function removeFlags(args, names) {
+function removeFlags(args, names, booleanNames = []) {
   const output = [];
   for (let i = 0; i < args.length; i += 1) {
     const current = args[i];
+    const booleanFlag = booleanNames.find(name => current === name);
+    if (booleanFlag) continue;
+
     const flag = names.find(name => current === name || current.startsWith(`${name}=`));
     if (!flag) {
       output.push(current);
@@ -56,6 +60,37 @@ function removeFlags(args, names) {
     if (current === flag) i += 1;
   }
   return output;
+}
+
+function parseJsonObjectFlag(raw, flagName) {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('must be a JSON object');
+    }
+    return parsed;
+  } catch (error) {
+    throw new Error(`${flagName} must be valid JSON object: ${error.message}`);
+  }
+}
+
+function splitListFlag(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) return undefined;
+  return text.split(',').map(item => item.trim()).filter(Boolean);
+}
+
+function mergeMetadataJson(metadataJson, extra) {
+  const entries = Object.entries(extra).filter(([, value]) => {
+    if (Array.isArray(value)) return value.length > 0;
+    return value !== undefined && value !== null && value !== '';
+  });
+  if (entries.length === 0) return metadataJson;
+  return JSON.stringify({
+    ...parseJsonObjectFlag(metadataJson, '--metadata'),
+    ...Object.fromEntries(entries),
+  });
 }
 
 function printJson(value) {
@@ -120,14 +155,30 @@ export async function runBusSendCli(args) {
   const reply_to = readFlag(args, '--reply-to');
   const recipient = readFlag(args, '--recipient', readFlag(args, '--to'));
   const deadline = readFlag(args, '--deadline');
-  const metadata_json = readFlag(args, '--metadata');
+  const metadataFlag = readFlag(args, '--metadata');
   const expects_reply = args.includes('--expects-reply') ? true : undefined;
-  const positional = removeFlags(args, ['--sender', '--kind', '--thread', '--reply-to', '--recipient', '--to', '--deadline', '--metadata']);
+  const metadata_json = mergeMetadataJson(metadataFlag, {
+    status: readFlag(args, '--status'),
+    step: readFlag(args, '--step'),
+    files_touched: splitListFlag(readFlag(args, '--files')),
+    diff_since_last_ack: readFlag(args, '--diff-since-last-ack'),
+    ack_decision: readFlag(args, '--ack-decision'),
+    ack_message_id: readFlag(args, '--ack-message-id'),
+    control_command: readFlag(args, '--control-command'),
+    tests: splitListFlag(readFlag(args, '--tests')),
+    risk: readFlag(args, '--risk'),
+  });
+  const valueFlags = [
+    '--sender', '--kind', '--thread', '--reply-to', '--recipient', '--to', '--deadline', '--metadata',
+    '--status', '--step', '--files', '--diff-since-last-ack', '--ack-decision', '--ack-message-id',
+    '--control-command', '--tests', '--risk',
+  ];
+  const positional = removeFlags(args, valueFlags, ['--expects-reply']);
   const [channel, ...messageParts] = positional;
   const message = messageParts.join(' ').trim();
 
   if (!channel || !message) {
-    console.error('Usage: bus-send <channel> <message> [--sender <name>] [--kind <kind>] [--thread <thread>] [--reply-to <id>] [--recipient <reader>] [--deadline <iso8601>] [--expects-reply] [--metadata <json>]');
+    console.error('Usage: bus-send <channel> <message> [--sender <name>] [--kind <kind>] [--thread <thread>] [--reply-to <id>] [--recipient <reader>] [--deadline <iso8601>] [--expects-reply] [--metadata <json>] [--status <text>] [--step <text>] [--files <a,b>] [--diff-since-last-ack <text>] [--ack-decision accepted|needs_changes|blocked] [--ack-message-id <id>] [--control-command pause|stop|redirect|resume] [--tests <cmd,...>] [--risk <text>]');
     process.exit(1);
   }
 
@@ -143,6 +194,24 @@ export async function runBusSendCli(args) {
     expects_reply,
     metadata_json,
   }));
+}
+
+export async function runBusStatusCli(args) {
+  const readers = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const current = args[i];
+    if (current === '--reader') readers.push(args[i + 1]);
+    if (current.startsWith('--reader=')) readers.push(current.split('=').slice(1).join('='));
+  }
+  const positional = removeFlags(args, ['--reader']);
+  const [channel] = positional;
+
+  if (!channel) {
+    console.error('Usage: bus-status <channel> [--reader <name>]...');
+    process.exit(1);
+  }
+
+  printJson(readBusStatus({ channel, readers }));
 }
 
 export async function runBusReadCli(args) {

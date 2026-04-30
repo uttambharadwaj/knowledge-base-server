@@ -4,9 +4,9 @@ The knowledge-base MCP server now includes a **local-only message bus** for agen
 
 ## What ships
 
-- MCP tools: `bus_send`, `bus_read`
+- MCP tools: `bus_send`, `bus_read`, `bus_status`
 - MCP resource template: `bus://{channel}`
-- CLI shims: `bus-send`, `bus-read`, `bus-hook`, `bus-bind` / `bus-unbind`, `bus-hook-current`, `bus-autobind`
+- CLI shims: `bus-send`, `bus-read`, `bus-status`, `bus-hook`, `bus-bind` / `bus-unbind`, `bus-hook-current`, `bus-autobind`
 - Shared append-only SQLite storage at `~/.claude/bus/bus.db`
 - Typed envelope columns on `bus_messages`: `thread`, `reply_to`, `recipient`, `deadline`, `expects_reply` (all first-class `bus_send` params)
 - Presence folded into `bus_readers` (`last_hook_at`, `capabilities_json`) — refreshed on every hook fire
@@ -51,14 +51,20 @@ For readability, keep spawned subagents private to their parent and have only th
 Use the `kind` field to make intent scannable at a glance. Conventions for parent-agent workstream coordination:
 
 - `sync` — role announcement or mid-stream state check-in
-- `question` — request for clarification; expects a reply
+- `heartbeat` — liveness marker during active work; include `status`, `step`, and `files_touched` metadata when useful
+- `status` — lightweight progress update, still accepted as a heartbeat-compatible kind for status displays
+- `question` — request for clarification; set `expects_reply` and a deadline when it gates work
 - `decision` — a call made, with rationale (architectural, scope, trade-off)
 - `handoff` — work is transitioning to another agent
-- `artifact` — produced output (plan, diff, doc); include the path in the body
+- `artifact` — produced output (plan, diff, doc); include `diff_since_last_ack` so reviewers can see additions/removals since the last acknowledged checkpoint
+- `ack` — explicit checkpoint response to an artifact/question/control message; include `ack_decision` (`accepted`, `needs_changes`, or `blocked`) and `ack_message_id`
+- `control` — priority operator command (`pause`, `stop`, `redirect`, or `resume`) for the other parent to honor on its next bus check
 - `blocked` — waiting on a dependency or decision; needs attention
 - `done` — a milestone or the workstream itself is complete
 
 `message` and `result` remain the generic fallbacks for less-structured traffic.
+
+Protocol metadata is normalized onto the returned `protocol` object when present: `status`, `step`, `files_touched`, `diff_since_last_ack`, `ack_decision`, `ack_message_id`, `control_command`, `tests`, and `risk`. These stay in `metadata_json` instead of schema columns because they are protocol hints, not routing/index fields.
 
 ## Envelope fields
 
@@ -100,6 +106,7 @@ bus-send ticket:PF-1884 "Implementation finished. Tests passed." \
 
 - `bus_send(channel, sender, message, kind?, thread?, reply_to?, recipient?, deadline?, expects_reply?, to_reader?, metadata_json?)` — write. `to_reader` is deprecated; pass `recipient` instead.
 - `bus_read(channel, reader, wait?, timeout_ms?, limit?, peek?)` — stateful read for a named reader
+- `bus_status(channel, readers?)` — inspect readers, unread backlog, latest heartbeat/status per participant, and latest control message
 
 Advance semantics (V1): `bus_read` commits the cursor as soon as messages are returned (read-commit). If at-least-once processing becomes necessary, a future `bus_ack` can decouple read from commit.
 
@@ -153,10 +160,51 @@ This is the replacement for proof-of-concept fixed-channel hook commands.
 
 Bindings are cwd-scoped with nearest-ancestor lookup, so a bind at repo root still applies when the session later runs from `src/` or another subdirectory.
 
+### Heartbeats, checkpoints, and control
+
+Use this pattern for long cross-model workstreams:
+
+```bash
+bus-send ws:pf-1884 "Still on step 2/5; no blocker." \
+  --sender codex:implementer \
+  --kind heartbeat \
+  --status working \
+  --step 2/5 \
+  --files src/bus/service.js,tests/bus.test.js
+
+bus-send ws:pf-1884 "Artifact ready for architect review." \
+  --sender codex:implementer \
+  --kind artifact \
+  --diff-since-last-ack "Added bus_status; no deletions." \
+  --tests "node --test tests/bus.test.js" \
+  --risk low
+
+bus-send ws:pf-1884 "Accepted; commit it." \
+  --sender claude:architect \
+  --kind ack \
+  --ack-decision accepted \
+  --ack-message-id 42
+
+bus-send ws:pf-1884 "Pause before commit; reviewing hidden regression risk." \
+  --sender claude:architect \
+  --kind control \
+  --control-command pause \
+  --recipient codex:implementer
+```
+
+When a peer goes quiet, inspect status instead of guessing:
+
+```bash
+bus-status ws:pf-1884 --reader claude:architect --reader codex:implementer
+```
+
+`bus-status` reports unread backlog, hook-derived presence (`live`, `stale`, `unknown`), the latest heartbeat/status per participant, and the latest `control` message. This makes "Claude is asleep" vs "Claude has backlog" vs "Claude is actively working" visible.
+
 ### Polling pattern
 
 - `bus_read` is the recommended default for agents because it is non-blocking by default and carries a stored per-reader cursor.
 - `wait=true` is the only remaining long-poll surface. Reach for it only when you are genuinely idle and blocked on a reply.
+- `bus_status` is diagnostic; it does not consume messages.
 
 Agents using `bus_read` get this pattern for free: call with `wait=false` between steps, `wait=true` when idle. Hooks remain the preferred wakeup path when the host supports them.
 

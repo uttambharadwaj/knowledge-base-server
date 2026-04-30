@@ -169,3 +169,5 @@ This is **not** a true asynchronous interrupt. Hook delivery happens at turn bou
 - before the next user prompt
 
 That is usually the correct trade-off: no model polling, no PTY injection, no mid-tool-call interruption.
+
+Use `bus-status <channel> --reader <name>` when a peer appears asleep. It is a non-consuming diagnostic view of unread backlog, hook presence, latest heartbeat/status, and latest control message. Pair it with `heartbeat`, `artifact` + `diff_since_last_ack`, `ack`, and `control` messages to make silence and review checkpoints explicit rather than relying on model memory.

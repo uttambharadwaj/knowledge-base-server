@@ -72,6 +72,40 @@ function getEnvelope(metadata, overrides = {}) {
   };
 }
 
+function normalizeProtocolList(value) {
+  if (Array.isArray(value)) return value.map(item => String(item).trim()).filter(Boolean);
+  const text = normalizeOptionalText(value);
+  if (!text) return null;
+  return text.split(',').map(item => item.trim()).filter(Boolean);
+}
+
+function getProtocol(metadata) {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+
+  const protocol = {
+    status: normalizeOptionalText(metadata.status),
+    step: normalizeOptionalText(metadata.step),
+    files_touched: normalizeProtocolList(metadata.files_touched ?? metadata.files),
+    diff_since_last_ack: normalizeOptionalText(metadata.diff_since_last_ack),
+    ack_decision: normalizeOptionalText(metadata.ack_decision),
+    ack_message_id: normalizeReplyTo(metadata.ack_message_id),
+    control_command: normalizeOptionalText(metadata.control_command),
+    tests: normalizeProtocolList(metadata.tests),
+    risk: normalizeOptionalText(metadata.risk),
+  };
+
+  const entries = Object.entries(protocol).filter(([, value]) => {
+    if (Array.isArray(value)) return value.length > 0;
+    return value !== null && value !== undefined && value !== '';
+  });
+  return entries.length > 0 ? Object.fromEntries(entries) : null;
+}
+
+function parseJsonObject(raw) {
+  const parsed = parseMetadata(raw);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+}
+
 function mapMessage(row) {
   const metadata = parseMetadata(row.metadata_json);
   const envelope = getEnvelope(metadata, row);
@@ -82,6 +116,7 @@ function mapMessage(row) {
     kind: row.kind,
     body: row.body,
     metadata,
+    protocol: getProtocol(metadata),
     thread: envelope.thread,
     reply_to: envelope.reply_to,
     recipient: envelope.recipient,
@@ -442,6 +477,142 @@ export function formatBusNotificationDigest(notificationState) {
   }
   lines.push(`Run bus_read ${sanitizeDigestText(notificationState.channel)} --reader ${sanitizeDigestText(notificationState.reader)} to consume.`);
   return lines.join('\n');
+}
+
+function getChannelLatest(channel) {
+  const db = getBusDb();
+  const row = db.prepare(`
+    SELECT MAX(id) AS latest_id, COUNT(*) AS message_count
+    FROM bus_messages
+    WHERE channel = ?
+  `).get(channel);
+  return {
+    latest_id: normalizeSince(row?.latest_id ?? 0),
+    message_count: Number(row?.message_count ?? 0),
+  };
+}
+
+function mapStatusMessage(row) {
+  if (!row) return null;
+  const message = mapMessage(row);
+  return {
+    id: message.id,
+    sender: message.sender,
+    kind: message.kind,
+    body: message.body,
+    metadata: message.metadata,
+    protocol: message.protocol,
+    created_at: message.created_at,
+  };
+}
+
+function getLatestSenderMessage(channel, sender, kinds = null) {
+  const db = getBusDb();
+  const kindClause = kinds?.length
+    ? `AND kind IN (${kinds.map(() => '?').join(', ')})`
+    : '';
+  const row = db.prepare(`
+    SELECT id, channel, sender, kind, body, metadata_json, thread, reply_to, recipient, to_reader, deadline, expects_reply, created_at
+    FROM bus_messages
+    WHERE channel = ? AND sender = ? ${kindClause}
+    ORDER BY id DESC
+    LIMIT 1
+  `).get(channel, sender, ...(kinds ?? []));
+  return mapStatusMessage(row);
+}
+
+function countUnreadMessages(channel, cursor) {
+  const row = getBusDb().prepare(`
+    SELECT COUNT(*) AS count
+    FROM bus_messages
+    WHERE channel = ? AND id > ?
+  `).get(channel, normalizeSince(cursor));
+  return Number(row?.count ?? 0);
+}
+
+function countUnreadNotifications(channel, reader, cursor) {
+  const row = getBusDb().prepare(`
+    SELECT COUNT(*) AS count
+    FROM bus_messages
+    WHERE channel = ?
+      AND sender != ?
+      AND id > ?
+      AND (COALESCE(recipient, to_reader) IS NULL OR COALESCE(recipient, to_reader) = ? OR COALESCE(recipient, to_reader) = '*')
+  `).get(channel, reader, normalizeSince(cursor), reader);
+  return Number(row?.count ?? 0);
+}
+
+export function readBusStatus({ channel, readers = [] } = {}) {
+  const cleanChannel = requireText(channel, 'channel');
+  const requestedReaders = Array.isArray(readers)
+    ? readers.map(reader => normalizeOptionalText(reader)).filter(Boolean)
+    : [];
+  const { latest_id, message_count } = getChannelLatest(cleanChannel);
+  const db = getBusDb();
+
+  const participantRows = db.prepare(`
+    SELECT sender, MAX(id) AS last_message_id, COUNT(*) AS message_count
+    FROM bus_messages
+    WHERE channel = ?
+    GROUP BY sender
+    ORDER BY last_message_id DESC
+  `).all(cleanChannel);
+
+  const storedReaderRows = db.prepare(`
+    SELECT reader, last_seen_id, notify_cursor, last_hook_at, capabilities_json, updated_at
+    FROM bus_readers
+    WHERE channel = ?
+    ORDER BY reader ASC
+  `).all(cleanChannel);
+  const storedByReader = new Map(storedReaderRows.map(row => [row.reader, row]));
+  const readerNames = new Set([...storedByReader.keys(), ...requestedReaders]);
+  const now = Date.now();
+
+  const readerStatuses = [...readerNames].sort().map(reader => {
+    const row = storedByReader.get(reader) ?? {
+      reader,
+      last_seen_id: 0,
+      notify_cursor: 0,
+      last_hook_at: null,
+      capabilities_json: null,
+      updated_at: null,
+    };
+    const lastHookAtMs = row.last_hook_at ? Date.parse(row.last_hook_at) : NaN;
+    const live = Number.isFinite(lastHookAtMs) && now - lastHookAtMs <= PRESENCE_STALE_MS;
+    return {
+      reader,
+      last_seen_id: normalizeSince(row.last_seen_id),
+      notify_cursor: normalizeSince(row.notify_cursor),
+      unread_messages: countUnreadMessages(cleanChannel, row.last_seen_id),
+      unread_notifications: countUnreadNotifications(cleanChannel, reader, row.notify_cursor),
+      last_hook_at: row.last_hook_at ?? null,
+      presence: row.last_hook_at ? (live ? 'live' : 'stale') : 'unknown',
+      capabilities: parseJsonObject(row.capabilities_json),
+      updated_at: row.updated_at ?? null,
+      last_heartbeat: getLatestSenderMessage(cleanChannel, reader, ['heartbeat', 'status']),
+    };
+  });
+
+  return {
+    channel: cleanChannel,
+    latest_id,
+    message_count,
+    readers: readerStatuses,
+    participants: participantRows.map(row => ({
+      sender: row.sender,
+      message_count: Number(row.message_count ?? 0),
+      last_message_id: normalizeSince(row.last_message_id),
+      last_message: getLatestSenderMessage(cleanChannel, row.sender),
+      last_heartbeat: getLatestSenderMessage(cleanChannel, row.sender, ['heartbeat', 'status']),
+    })),
+    last_control: mapStatusMessage(db.prepare(`
+      SELECT id, channel, sender, kind, body, metadata_json, thread, reply_to, recipient, to_reader, deadline, expects_reply, created_at
+      FROM bus_messages
+      WHERE channel = ? AND kind = 'control'
+      ORDER BY id DESC
+      LIMIT 1
+    `).get(cleanChannel)),
+  };
 }
 
 export function readBusChannel(channel, limit = getBusResourceLimit()) {

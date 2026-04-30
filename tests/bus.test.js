@@ -13,6 +13,7 @@ import {
   readBusChannel,
   readBusInbox,
   readBusNotifications,
+  readBusStatus,
   sendBusMessage,
 } from '../src/bus/service.js';
 
@@ -106,6 +107,62 @@ describe('message bus service', () => {
     assert.strictEqual(channel.messages[0].thread, 'legacy-thread');
     assert.strictEqual(channel.messages[0].recipient, 'codex:implementer');
     assert.strictEqual(channel.messages[0].expects_reply, true);
+  });
+
+  it('exposes protocol metadata and channel status for silent-peer diagnosis', async () => {
+    makeBusHome();
+
+    sendBusMessage({
+      channel: 'ws:protocol-status',
+      sender: 'codex:implementer',
+      kind: 'heartbeat',
+      message: 'Still on step 2 of 4; no blocker',
+      metadata_json: JSON.stringify({
+        status: 'working',
+        step: '2/4',
+        files_touched: ['src/bus/service.js'],
+      }),
+    });
+    sendBusMessage({
+      channel: 'ws:protocol-status',
+      sender: 'codex:implementer',
+      kind: 'artifact',
+      message: 'Artifact ready for review',
+      metadata_json: JSON.stringify({
+        diff_since_last_ack: 'Added status API; no deletions.',
+        tests: ['node --test tests/bus.test.js'],
+        risk: 'low',
+      }),
+    });
+    sendBusMessage({
+      channel: 'ws:protocol-status',
+      sender: 'claude:architect',
+      kind: 'control',
+      message: 'Pause before commit',
+      metadata_json: JSON.stringify({ control_command: 'pause' }),
+    });
+
+    await readBusInbox({ channel: 'ws:protocol-status', reader: 'claude:architect' });
+    const status = readBusStatus({
+      channel: 'ws:protocol-status',
+      readers: ['claude:architect', 'codex:implementer'],
+    });
+
+    assert.strictEqual(status.latest_id, 3);
+    assert.strictEqual(status.message_count, 3);
+    assert.strictEqual(
+      status.readers.find(reader => reader.reader === 'claude:architect').unread_messages,
+      0,
+    );
+    assert.strictEqual(
+      status.readers.find(reader => reader.reader === 'codex:implementer').unread_notifications,
+      1,
+    );
+    const codex = status.participants.find(participant => participant.sender === 'codex:implementer');
+    assert.strictEqual(codex.last_heartbeat.kind, 'heartbeat');
+    assert.deepStrictEqual(codex.last_heartbeat.protocol.files_touched, ['src/bus/service.js']);
+    assert.strictEqual(codex.last_message.protocol.diff_since_last_ack, 'Added status API; no deletions.');
+    assert.strictEqual(status.last_control.protocol.control_command, 'pause');
   });
 
   it('reads with wait=true and times out cleanly', async () => {
@@ -308,6 +365,76 @@ describe('message bus service', () => {
     assert.strictEqual(inbox.count, 1);
     assert.strictEqual(inbox.messages[0].sender, 'codex');
     assert.strictEqual(inbox.messages[0].kind, 'result');
+  });
+
+  it('CLI shim accepts protocol metadata flags without polluting message text', async () => {
+    const home = makeBusHome();
+
+    await execFileAsync('node', [
+      'bin/bus-send.js',
+      'ws:cli-protocol',
+      'artifact ready',
+      '--sender',
+      'codex:implementer',
+      '--kind',
+      'artifact',
+      '--expects-reply',
+      '--files',
+      'src/bus/service.js,tests/bus.test.js',
+      '--diff-since-last-ack',
+      'Added bus_status; no deletions.',
+      '--tests',
+      'node --test tests/bus.test.js',
+      '--risk',
+      'low',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+
+    const inbox = readBusChannel('ws:cli-protocol', 10);
+    assert.strictEqual(inbox.messages[0].body, 'artifact ready');
+    assert.strictEqual(inbox.messages[0].expects_reply, true);
+    assert.deepStrictEqual(inbox.messages[0].protocol.files_touched, [
+      'src/bus/service.js',
+      'tests/bus.test.js',
+    ]);
+    assert.strictEqual(inbox.messages[0].protocol.diff_since_last_ack, 'Added bus_status; no deletions.');
+  });
+
+  it('CLI status reports backlog and heartbeat state', async () => {
+    const home = makeBusHome();
+
+    await execFileAsync('node', [
+      'bin/bus-send.js',
+      'ws:cli-status',
+      'working',
+      '--sender',
+      'codex:implementer',
+      '--kind',
+      'heartbeat',
+      '--status',
+      'working',
+      '--step',
+      '1/2',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+
+    const output = await execFileAsync('node', [
+      'bin/bus-status.js',
+      'ws:cli-status',
+      '--reader',
+      'claude:architect',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, KB_BUS_HOME: home },
+    });
+    const status = JSON.parse(output.stdout);
+    assert.strictEqual(status.readers[0].reader, 'claude:architect');
+    assert.strictEqual(status.readers[0].unread_notifications, 1);
+    assert.strictEqual(status.participants[0].last_heartbeat.protocol.step, '1/2');
   });
 
   it('CLI reader tracks cursor by reader identity', async () => {
